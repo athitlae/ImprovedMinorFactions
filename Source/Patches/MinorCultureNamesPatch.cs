@@ -18,6 +18,7 @@ namespace ImprovedMinorFactions.Patches
     {
         static void Postfix(XmlDocument doc)
         {
+            // the cultures come from other mods' xml
             try
             {
                 string? root = doc?.DocumentElement?.Name;
@@ -26,9 +27,9 @@ namespace ImprovedMinorFactions.Patches
                 foreach (string id in CultureIds)
                     Extend(id);
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("[Names] could not extend the minor culture names:", e);
+                IMFDiagnostics.Log("[Names] could not extend the minor culture names:", ex);
             }
         }
 
@@ -54,25 +55,28 @@ namespace ImprovedMinorFactions.Patches
             return missing.Count;
         }
 
-        private static readonly Dictionary<string, string[]> Male = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        // culture id -> extra male names for it
+        private static readonly Dictionary<string, string[]> MaleNamesByCulture = new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
             { "nord", new[] { "Aksel", "Bjorn", "Olafr", "Helgerad", "Ole", "Gundar", "Haraldr", "Hjalmar", "Njal", "Leif", "Lethwyn", "Guthric" } },
             { "vakken", new[] { "Tapio", "Tuisko", "Aamu", "Aarre", "Aimo", "Airi", "Arvo", "Eero", "Heino", "Hanno", "Liro", "Jalo", "Iskko", "Joukko", "Kaapo", "Keijo", "Kauko", "Lari" } },
             { "darshi", new[] { "Bahram", "Shahbur", "Sargon", "Hormizhd", "Ardashar", "Kavadh", "Khosrau", "Balash", "Sarhad", "Esarhaddon", "Oshalimahun", "Zar-Adan-Ekhi", "Nabu-Ikbi", "Kudur-Yutsur", "Nabu-Ekhi-Erba", "Kanun", "Mannu-Ki-Ashur", "Namtar", "Nergal-Edir", "Nergal-Sar-Ussr", "Nergiglissar", "Nidintabel", "Shagaraktiyash", "Sisuthrus", "Kasu-Nadin-Ahu", "Merodak-Mu-Basa", "Misa-Nana-Kal-Ammi", "Mulaghunnuna", "Ul-Khum-Zabu", "Idadu", "Nabonahid", "Charbil", "Sayad", "Khamis", "Zeyno", "Adrahasis", "Annunitum", "Akku", "Furqan", "Farzad" } },
         };
 
-        private static readonly Dictionary<string, string[]> Female = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        // culture id -> extra female names for it
+        private static readonly Dictionary<string, string[]> FemaleNamesByCulture = new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
             { "nord", new[] { "Astrith", "Kara", "Elsa", "Kelsea", "Freja", "Annika", "Ulla", "Kay" } },
             { "vakken", new[] { "Laila", "Aira", "Alli", "Ella", "Elina", "Elsa", "Fanni", "Hanna", "Heidi", "Likka", "Lina", "Liris", "Lahja", "Kukka", "Lauri" } },
             { "darshi", new[] { "Hedu", "Sharukina", "Ashurina", "Arbella", "Larsa", "Deqlat", "Sahdah", "Nviya", "Nahrain", "Tauno", "Khaya", "Warda", "Ramina", "Warduni", "Ilona", "Neesan", "Nuri-Shapira", "Dawa", "En-hedu-anna", "Naram-sin", "Tashlultum", "Agusaya", "Raga" } },
         };
 
-        internal static IEnumerable<string> CultureIds => Male.Keys.Union(Female.Keys, StringComparer.Ordinal);
+        internal static IEnumerable<string> CultureIds => MaleNamesByCulture.Keys.Union(FemaleNamesByCulture.Keys, StringComparer.Ordinal);
 
         internal static IReadOnlyList<string> ExtraNames(string cultureId, bool female)
         {
-            Dictionary<string, string[]> table = female ? Female : Male;
+            // culture id -> extra names for it
+            Dictionary<string, string[]> table = female ? FemaleNamesByCulture : MaleNamesByCulture;
             return cultureId != null && table.TryGetValue(cultureId, out string[]? names) ? names : Array.Empty<string>();
         }
 
@@ -81,18 +85,19 @@ namespace ImprovedMinorFactions.Patches
         /// </summary>
         internal static List<string> MissingNames(IEnumerable<string>? existing, IEnumerable<string>? extras)
         {
-            var have = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // names the culture already has
+            var existingNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (existing != null)
                 foreach (string name in existing)
                     if (!string.IsNullOrWhiteSpace(name))
-                        have.Add(name.Trim());
+                        existingNames.Add(name.Trim());
 
             var missing = new List<string>();
             if (extras != null)
                 foreach (string name in extras)
                 {
                     string trimmed = name?.Trim() ?? "";
-                    if (trimmed.Length > 0 && have.Add(trimmed))
+                    if (trimmed.Length > 0 && existingNames.Add(trimmed))
                         missing.Add(trimmed);
                 }
             return missing;

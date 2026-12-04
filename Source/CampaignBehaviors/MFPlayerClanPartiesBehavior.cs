@@ -31,13 +31,14 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
 
         private static void SpawnPartiesForPlayerClan()
         {
+            // spawning parties goes through the game's party templates, a broken template throws there
             try
             {
                 SpawnMissingParties();
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("spawning the player clan's parties failed:", e);
+                IMFDiagnostics.Log("spawning the player clan's parties failed:", ex);
             }
         }
 
@@ -59,7 +60,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
                 if (!hero.IsActive)
                     hero.ChangeState(Hero.CharacterStates.Active);
                 if (hero.CanLeadParty())
-                    SpawnParty(hero, clan);
+                    SpawnParty(hero);
             }
         }
 
@@ -75,12 +76,17 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         }
 
         /// <summary>
-        /// Spawns a lord's party at the clan's camp, or next to the player if there isn't one, with some food to start with.
+        /// Spawns a lord's party where the game spawns lords, with some food to start with.
         /// </summary>
-        private static void SpawnParty(Hero hero, Clan clan)
+        private static void SpawnParty(Hero hero)
         {
-            Settlement? camp = IMFManager.Current!.GetActiveHideoutsOfClan(clan).Select(h => h.Settlement).FirstOrDefault(s => s != null);
-            MobileParty party = MobilePartyHelper.SpawnLordParty(hero, camp?.GatePosition ?? MobileParty.MainParty.Position, 3f);
+            Settlement? spawnSettlement = SettlementHelper.GetBestSettlementToSpawnAround(hero);
+            if (spawnSettlement == null)
+            {
+                IMFDiagnostics.Info($"[PlayerClan] {hero.Name}: the game found no settlement to spawn a party around");
+                return;
+            }
+            MobileParty party = MobilePartyHelper.SpawnLordParty(hero, spawnSettlement);
             if (party == null)
                 return;
             // SpawnLordParty gives the party an empty inventory.

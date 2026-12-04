@@ -14,6 +14,7 @@ namespace ImprovedMinorFactions.Patches
     {
         private static void Postfix(Settlement settlement, ref bool canNavigate, ref MobileParty.NavigationType bestNavigationType, ref bool isTargetingPort)
         {
+            // the navmesh lookups are native calls
             try
             {
                 if (canNavigate || settlement == null || !Helpers.IsMFHideout(settlement))
@@ -30,9 +31,9 @@ namespace ImprovedMinorFactions.Patches
                 bestNavigationType = navType;
                 isTargetingPort = false;
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("HideoutGatePatch failed:", e);
+                IMFDiagnostics.Log("HideoutGatePatch failed:", ex);
             }
         }
     }

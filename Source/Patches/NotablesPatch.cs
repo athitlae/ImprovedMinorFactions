@@ -10,6 +10,7 @@ using TaleWorlds.CampaignSystem.Actions;
 using TaleWorlds.CampaignSystem.CampaignBehaviors;
 using TaleWorlds.CampaignSystem.CharacterDevelopment;
 using TaleWorlds.CampaignSystem.Settlements;
+using TaleWorlds.ObjectSystem;
 using static ImprovedMinorFactions.IMFModels;
 using TaleWorlds.Core;
 using TaleWorlds.Localization;
@@ -92,7 +93,7 @@ namespace ImprovedMinorFactions.Source.Patches
                 if (!allPreachers.Any())
                 {
                     // no Preacher template, use empire's instead (it always has 3 preachers)
-                    var fallbackCulture = TaleWorlds.ObjectSystem.MBObjectManager.Instance.GetObject<CultureObject>("empire");
+                    var fallbackCulture = MBObjectManager.Instance.GetObject<CultureObject>("empire");
                     if (fallbackCulture != null)
                         allPreachers = Enumerable.Where<CharacterObject>(fallbackCulture.NotableTemplates, (CharacterObject x) => x.Occupation == occupation).ToList();
                 }

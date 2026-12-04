@@ -32,6 +32,7 @@ namespace ImprovedMinorFactions.Patches
 
         private static bool Prefix(object[] __args)
         {
+            // reads spawn points from the mission scene, a native call
             try
             {
                 Settlement? settlement = PlayerEncounter.LocationEncounter?.Settlement;
@@ -42,9 +43,9 @@ namespace ImprovedMinorFactions.Patches
                     IMFDiagnostics.Verbose("[Stealth] " + settlement!.Name + ": the scene's " + points + " stealth guard spawn point(s) stay empty in the camp");
                 return false;
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("StealthGuardsNotInCampPatch failed:", e);
+                IMFDiagnostics.Log("StealthGuardsNotInCampPatch failed:", ex);
                 return true;
             }
         }
@@ -67,8 +68,8 @@ namespace ImprovedMinorFactions.Patches
                 return 0;
             int total = 0;
             foreach (string tag in StealthTags)
-                if (unusedPoints.TryGetValue(tag, out int n) && n > 0)
-                    total += n;
+                if (unusedPoints.TryGetValue(tag, out int unusedCount) && unusedCount > 0)
+                    total += unusedCount;
             return total;
         }
     }

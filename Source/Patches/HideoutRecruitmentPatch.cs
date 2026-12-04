@@ -19,6 +19,7 @@ namespace ImprovedMinorFactions.Patches
 
         static void Postfix(RecruitmentCampaignBehavior __instance, MobileParty mobileParty)
         {
+            // calls a private game method by reflection
             try
             {
                 if (CheckRecruiting == null || mobileParty == null || !mobileParty.IsLordParty || mobileParty == MobileParty.MainParty || mobileParty.MapEvent != null)
@@ -36,9 +37,9 @@ namespace ImprovedMinorFactions.Patches
                 if (gained > 0)
                     IMFDiagnostics.Verbose($"[Visit] {mobileParty.StringId} ({mobileParty.LeaderHero.Name}) took {gained} volunteers from the notables of {camp.StringId}");
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("HideoutVolunteerRecruitmentPatch failed:", e);
+                IMFDiagnostics.Log("HideoutVolunteerRecruitmentPatch failed:", ex);
             }
         }
     }

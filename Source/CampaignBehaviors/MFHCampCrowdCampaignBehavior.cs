@@ -13,6 +13,7 @@ using TaleWorlds.Core;
 using TaleWorlds.Library;
 using TaleWorlds.Localization;
 using TaleWorlds.MountAndBlade;
+using FaceGen = TaleWorlds.Core.FaceGen;
 
 namespace ImprovedMinorFactions.Source.CampaignBehaviors
 {
@@ -126,6 +127,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         /// <param name="unusedPoints">free spawn points per tag, left over after the game placed its own people</param>
         private void OnReadyToSpawn(Dictionary<string, int> unusedPoints)
         {
+            // spawns agents in the mission through the game, a broken troop or missing scene point throws there
             try
             {
                 Settlement? settlement = PlayerEncounter.LocationEncounter?.Settlement;
@@ -157,9 +159,9 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
                     }
                 }
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("MFHCampCrowd failed:", e);
+                IMFDiagnostics.Log("MFHCampCrowd failed:", ex);
             }
         }
 
@@ -170,31 +172,32 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         private static List<(CharacterObject Troop, int Count)> ChooseMen(Settlement settlement)
         {
             var result = new List<(CharacterObject, int)>();
-            var byId = new Dictionary<string, CharacterObject>();
+            // troop id -> the troop, to turn the weighted stacks back into troops
+            var troopsById = new Dictionary<string, CharacterObject>();
             var stacks = new List<TroopStackInfo>();
             TroopRoster? roster = settlement.MilitiaPartyComponent?.Party?.MemberRoster;
             int total = 0;
             if (roster != null)
-                foreach (TroopRosterElement e in roster.GetTroopRoster())
+                foreach (TroopRosterElement element in roster.GetTroopRoster())
                 {
-                    if (e.Character == null || e.Character.IsHero || e.Number <= 0)
+                    if (element.Character == null || element.Character.IsHero || element.Number <= 0)
                         continue;
-                    byId[e.Character.StringId] = e.Character;
-                    stacks.Add(new TroopStackInfo(e.Character.StringId, e.Character.Level, e.Number));
-                    total += e.Number;
+                    troopsById[element.Character.StringId] = element.Character;
+                    stacks.Add(new TroopStackInfo(element.Character.StringId, element.Character.Level, element.Number));
+                    total += element.Number;
                 }
             if (total > 0)
             {
                 int[] split = Helpers.SplitByWeight(stacks, CrowdSize(total));
                 for (int i = 0; i < split.Length; i++)
                     if (split[i] > 0)
-                        result.Add((byId[stacks[i].Id], split[i]));
+                        result.Add((troopsById[stacks[i].Id], split[i]));
                 return result;
             }
             Clan? clan = settlement.OwnerClan;
             int shown = CrowdSize((int)settlement.Militia);
             if (clan != null && shown > 0)
-                result.AddRange(Helpers.SplitEntryTroops(clan, shown));
+                result.AddRange(Helpers.SplitAmongLowestTierTroops(clan, shown));
             return result;
         }
 
@@ -208,7 +211,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
             Equipment? gear = troop.RandomBattleEquipment;
             if (!CampSceneTidy.IsDressed(gear))
                 return null;
-            Monster monster = TaleWorlds.Core.FaceGen.GetMonsterWithSuffix(troop.Race, "_settlement");
+            Monster monster = FaceGen.GetMonsterWithSuffix(troop.Race, "_settlement");
             AgentData data = new AgentData(new SimpleAgentOrigin(troop, -1, settlement.OwnerClan?.Banner, default))
                 .Monster(monster).Equipment(gear!).NoHorses(true);
             IAgentBehaviorManager behaviors = SandBoxManager.Instance.AgentBehaviorManager;
@@ -242,7 +245,8 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
     {
         private const float CheckEvery = 1f;
 
-        private readonly HashSet<int> _handled = new HashSet<int>();
+        // agent indices already checked in this mission
+        private readonly HashSet<int> _checkedAgentIndices = new HashSet<int>();
         private Mission? _mission;
         private bool _isCamp;
         private float _wait;
@@ -252,6 +256,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         /// </summary>
         internal void Tick(float dt)
         {
+            // reads agents and their equipment from the running mission, which can throw while agents are being removed
             try
             {
                 Mission? mission = Mission.Current;
@@ -263,7 +268,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
                 if (mission != _mission)
                 {
                     _mission = mission;
-                    _handled.Clear();
+                    _checkedAgentIndices.Clear();
                     _wait = 0f;
                     _isCamp = Helpers.IsMFHideout(PlayerEncounter.LocationEncounter?.Settlement) && CampaignMission.Current?.Location != null;
                 }
@@ -278,9 +283,9 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
                 _wait = CheckEvery;
                 RemoveUnclothed(mission);
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.LogOnce("CampSceneTidy failed:", e);
+                IMFDiagnostics.LogOnce("CampSceneTidy failed:", ex);
             }
         }
 
@@ -310,13 +315,13 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         {
             foreach (Agent agent in mission.Agents.ToList())
             {
-                if (!IsPerson(agent) || _handled.Contains(agent.Index))
+                if (!IsPerson(agent) || _checkedAgentIndices.Contains(agent.Index))
                     continue;
                 if (agent.Character is CharacterObject character && (character.IsHero || character.Race != 0))
                     continue; // other races (orcs and such in overhauls) can look like that on purpose
                 if (IsDressed(agent.SpawnEquipment))
                     continue;
-                _handled.Add(agent.Index);
+                _checkedAgentIndices.Add(agent.Index);
                 Remove(agent);
             }
         }

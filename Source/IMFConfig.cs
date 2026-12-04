@@ -5,40 +5,45 @@ using System.Linq;
 using System.Xml;
 using System;
 using ImprovedMinorFactions.Patches;
-using Path = System.IO.Path;
 using TaleWorlds.Engine;
-using TaleWorlds.ModuleManager;
+using Path = System.IO.Path;
 
 namespace ImprovedMinorFactions
 {
     /// <summary>
-    /// Loads mf_data.xml from the IMF module folder once per campaign and hands out each faction's settings.
+    /// Loads mf_data.xml from the IMF module folder once per campaign and hands out each minor faction's settings.
     /// If the file is missing or broken the mod runs on its defaults.
     /// </summary>
     internal static class ConfigLoader
     {
         private static IMFConfig? _config;
-        private static ConfigView? _view;
         private static bool _loaded;
 
-        internal static ConfigView? View
+        /// <summary>
+        /// The parsed mf_data.xml, or null if there is none. Read on first use.
+        /// </summary>
+        internal static IMFConfig? Config
         {
-            get { Ensure(); return _view; }
+            get
+            {
+                if (!_loaded)
+                    LoadConfig();
+                return _config;
+            }
         }
 
         /// <summary>
-        /// Gets the merged settings for a clan.
+        /// Gets the merged settings for a minor faction.
         /// </summary>
         /// <returns>the settings, or null if mf_data.xml has no row for it</returns>
-        internal static FactionConfig? For(string? clanId)
+        internal static MFConfig? GetMFConfig(string? mfId)
         {
-            if (string.IsNullOrEmpty(clanId))
+            if (string.IsNullOrEmpty(mfId))
                 return null;
-            Ensure();
-            return _config?.For(clanId!);
+            return Config?.GetMFConfig(mfId!);
         }
 
-        internal static bool IsEnabled(string clanId) => For(clanId)?.Enabled ?? true;
+        internal static bool IsEnabled(string mfId) => GetMFConfig(mfId)?.Enabled ?? true;
 
         /// <summary>
         /// Forgets the loaded file so the next campaign reads it again. Called in OnGameEnd.
@@ -46,54 +51,47 @@ namespace ImprovedMinorFactions
         internal static void Reset()
         {
             _config = null;
-            _view = null;
             _loaded = false;
         }
 
-        private static void Ensure()
+        /// <summary>
+        /// Reads and parses mf_data.xml from our ModuleData folder. Runs once, a second call does nothing until Reset.
+        /// </summary>
+        private static void LoadConfig()
         {
-            if (_loaded)
-                return;
             _loaded = true;
+            string configPath = Path.Combine(Helpers.GetModuleFolder(), "ModuleData", "mf_data.xml");
+            if (!File.Exists(configPath))
+            {
+                IMFDiagnostics.Info("[Config] no mf_data.xml in the IMF module folder, running without config");
+                return;
+            }
+            // reading the file can fail (locked, no permission), the parse itself never throws
+            string xml;
             try
             {
-                string path = Path.Combine(ModuleDir(), "ModuleData", "mf_data.xml");
-                if (!File.Exists(path))
-                {
-                    IMFDiagnostics.Info("[Config] no mf_data.xml in the IMF module folder, running without config");
-                    return;
-                }
-                string[] modules = Utilities.GetModulesNames();
-                _config = IMFConfig.Parse(File.ReadAllText(path), modules);
-                _view = new ConfigView(_config, SceneExists, note => IMFDiagnostics.Info("[Config] " + note));
-                IMFDiagnostics.Info($"[Config] mf_data.xml read: {_config.RowCount} faction row(s) apply to this game ({modules.Length} modules loaded)");
-                foreach (string line in _config.Log)
-                    IMFDiagnostics.Verbose("[Config] " + line);
+                xml = File.ReadAllText(configPath);
             }
-            catch (Exception e)
+            catch (IOException ex)
             {
-                _config = null;
-                _view = null;
-                IMFDiagnostics.Log("[Config] could not load mf_data.xml, running without config:", e);
+                IMFDiagnostics.Log("[Config] could not read mf_data.xml, running without config:", ex);
+                return;
             }
-        }
-
-        internal static bool SceneExists(string scene) => SceneCatalog.Usable(scene);
-
-        /// <summary>
-        /// Gets the IMF module folder from where the dll is: &lt;module&gt;\bin\Win64_Shipping_Client\ImprovedMinorFactions.dll gives &lt;module&gt;.
-        /// </summary>
-        internal static string ModuleDir()
-        {
-            string dll = typeof(ConfigLoader).Assembly.Location;
-            return Path.GetFullPath(Path.Combine(Path.GetDirectoryName(dll)!, "..", ".."));
+            catch (UnauthorizedAccessException ex)
+            {
+                IMFDiagnostics.Log("[Config] could not read mf_data.xml, running without config:", ex);
+                return;
+            }
+            string[] loadedModules = Utilities.GetModulesNames();
+            _config = IMFConfig.Parse(xml, loadedModules);
+            IMFDiagnostics.Info($"[Config] mf_data.xml read: {_config.RowCount} faction row(s) apply to this game ({loadedModules.Length} modules loaded)");
         }
     }
 
     /// <summary>
-    /// One faction's settings from mf_data.xml. Anything not set in the file is null and the mod's default is used.
+    /// One minor faction's settings from mf_data.xml. Anything not set in the file is null and the mod's default is used.
     /// </summary>
-    public sealed class FactionConfig
+    public sealed class MFConfig
     {
         public bool? Enabled { get; set; }
         public int? Hideouts { get; set; }
@@ -104,12 +102,11 @@ namespace ImprovedMinorFactions
         public int? NumLvl2Militia { get; set; }
         public int? NumLvl3Militia { get; set; }
         public int? MaxMilitia { get; set; }
-        public string? ClanGender { get; set; }
-        public string? Ship { get; set; }          // ship hull the faction's parties get (War Sails only)
+        internal IMFModels.Gender? ClanGender { get; set; }
     }
 
     /// <summary>
-    /// The parsed mf_data.xml. A faction can have several rows: rows with a module attribute only count when that module is loaded,
+    /// The parsed mf_data.xml. A minor faction can have several rows: rows with a module attribute only count when that module is loaded,
     /// and later modules in the load order override earlier ones, so a map mod can change settings for its own factions.
     /// </summary>
     public sealed class IMFConfig
@@ -117,264 +114,247 @@ namespace ImprovedMinorFactions
         private sealed class Row
         {
             public int ModuleRank = -1;   // load order index of the row's module, -1 if the row has no module
-            public int Order;
-            public FactionConfig Values = new FactionConfig();
+            public int RowNumber;         // position of the row in the file
+            public MFConfig Values = new MFConfig();
         }
 
-        private static readonly HashSet<string> Known = new HashSet<string>(StringComparer.Ordinal)
+        // attributes an MFData row may have, anything else gets logged as unknown
+        private static readonly HashSet<string> SupportedConfigOptions = new HashSet<string>(StringComparer.Ordinal)
         {
             "id", "minor_faction", "module", "enabled", "hideouts", "scenes", "num_active_hideouts", "num_militia_first_time",
-            "num_militia_post_raid", "num_lvl2_militia", "num_lvl3_militia", "max_militia", "clan_gender", "ship"
+            "num_militia_post_raid", "num_lvl2_militia", "num_lvl3_militia", "max_militia", "clan_gender"
         };
 
-        private readonly Dictionary<string, List<Row>> _rows = new Dictionary<string, List<Row>>(StringComparer.Ordinal);
-        private readonly Dictionary<string, FactionConfig?> _merged = new Dictionary<string, FactionConfig?>(StringComparer.Ordinal);
+        // mf id -> every row in the file for that minor faction
+        private readonly Dictionary<string, List<Row>> _rowsByMfId = new Dictionary<string, List<Row>>(StringComparer.Ordinal);
+        // mf id -> its rows merged into one config, null if it has no rows
+        private readonly Dictionary<string, MFConfig?> _mergedByMfId = new Dictionary<string, MFConfig?>(StringComparer.Ordinal);
+        // mf id -> its listed scenes that exist in a loaded module
+        private readonly Dictionary<string, IReadOnlyList<string>> _usableScenesByMfId = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
 
-        public List<string> Log { get; } = new List<string>();
         public int RowCount { get; private set; }
-        public IEnumerable<string> FactionIds => _rows.Keys;
 
         /// <summary>
-        /// Reads the file. Bad rows and values are skipped and noted in Log, an unreadable file gives an empty config.
+        /// Reads the file. Bad rows and values are skipped and logged, an unreadable file gives an empty config.
         /// </summary>
         /// <param name="xml">contents of mf_data.xml</param>
         /// <param name="loadedModules">module ids in load order</param>
-        public static IMFConfig Parse(string xml, IReadOnlyList<string> loadedModules)
+        public static IMFConfig Parse(string xml, string[] loadedModules)
         {
-            var cfg = new IMFConfig();
+            var config = new IMFConfig();
+            var doc = new XmlDocument();
             try
             {
-                var doc = new XmlDocument();
                 doc.LoadXml(xml);
-                XmlElement? root = doc.DocumentElement;
-                if (root == null || root.Name != "MFDatas")
-                {
-                    cfg.Log.Add("mf_data.xml: the root element is not <MFDatas>, file ignored");
-                    return cfg;
-                }
-                int order = 0;
-                foreach (XmlElement e in root.ChildNodes.OfType<XmlElement>())
-                {
-                    if (e.Name != "MFData")
-                    {
-                        cfg.Log.Add($"mf_data.xml: unknown element <{e.Name}> ignored");
-                        continue;
-                    }
-                    cfg.AddRow(e, loadedModules, order++);
-                }
             }
-            catch (Exception ex)
+            catch (XmlException ex)
             {
-                cfg._rows.Clear();
-                cfg.RowCount = 0;
-                cfg.Log.Add($"mf_data.xml: unreadable, file ignored ({ex.Message})");
+                IMFDiagnostics.Info($"[Config] mf_data.xml is not valid xml, file ignored ({ex.Message})");
+                return config;
             }
-            return cfg;
+
+            XmlElement? root = doc.DocumentElement;
+            if (root == null || root.Name != "MFDatas")
+            {
+                IMFDiagnostics.Info("[Config] mf_data.xml: the root element is not <MFDatas>, file ignored");
+                return config;
+            }
+            int rowNumber = 0;
+            foreach (XmlElement rowElement in root.ChildNodes.OfType<XmlElement>())
+            {
+                if (rowElement.Name != "MFData")
+                {
+                    IMFDiagnostics.Verbose($"[Config] mf_data.xml: unknown element <{rowElement.Name}> ignored");
+                    continue;
+                }
+                config.AddRow(rowElement, loadedModules, rowNumber++);
+            }
+            return config;
         }
 
         /// <summary>
-        /// Merges all rows for a clan: rows without a module first, then by load order of their module, then file order.
+        /// Merges all rows for a minor faction: rows without a module first, then by load order of their module, then file order.
         /// </summary>
-        /// <returns>the merged settings, or null if there are no rows for the clan</returns>
-        public FactionConfig? For(string clanId)
+        /// <returns>the merged settings, or null if there are no rows for it</returns>
+        public MFConfig? GetMFConfig(string mfId)
         {
-            if (_merged.TryGetValue(clanId, out FactionConfig? cached))
+            if (_mergedByMfId.TryGetValue(mfId, out MFConfig? cached))
                 return cached;
-            FactionConfig? result = null;
-            if (_rows.TryGetValue(clanId, out List<Row>? rows))
+
+            MFConfig? merged = null;
+            if (_rowsByMfId.TryGetValue(mfId, out List<Row>? rows))
             {
-                result = new FactionConfig();
-                foreach (Row r in rows.OrderBy(r => r.ModuleRank).ThenBy(r => r.Order))
-                    Overlay(result, r.Values);
+                merged = new MFConfig();
+                foreach (Row row in rows.OrderBy(r => r.ModuleRank).ThenBy(r => r.RowNumber))
+                    ApplyOverrides(merged, row.Values);
             }
-            _merged[clanId] = result;
-            return result;
+            _mergedByMfId[mfId] = merged;
+            return merged;
         }
 
-        private static void Overlay(FactionConfig into, FactionConfig from)
+        public bool IsEnabled(string mfId) => GetMFConfig(mfId)?.Enabled ?? true;
+
+        public int? HideoutCount(string mfId) => GetMFConfig(mfId)?.Hideouts;
+
+        public int? NumActiveHideouts(string mfId) => GetMFConfig(mfId)?.NumActiveHideouts;
+
+        /// <summary>
+        /// Gets the scenes listed for a minor faction. Only scenes from a loaded module count, so a typo can't make it into an attack.
+        /// </summary>
+        public IReadOnlyList<string> GetUsableScenes(string mfId)
         {
-            if (from.Enabled.HasValue) into.Enabled = from.Enabled;
-            if (from.Hideouts.HasValue) into.Hideouts = from.Hideouts;
-            if (from.Scenes != null) into.Scenes = new List<string>(from.Scenes);
-            if (from.NumActiveHideouts.HasValue) into.NumActiveHideouts = from.NumActiveHideouts;
-            if (from.NumMilitiaFirstTime.HasValue) into.NumMilitiaFirstTime = from.NumMilitiaFirstTime;
-            if (from.NumMilitiaPostRaid.HasValue) into.NumMilitiaPostRaid = from.NumMilitiaPostRaid;
-            if (from.NumLvl2Militia.HasValue) into.NumLvl2Militia = from.NumLvl2Militia;
-            if (from.NumLvl3Militia.HasValue) into.NumLvl3Militia = from.NumLvl3Militia;
-            if (from.MaxMilitia.HasValue) into.MaxMilitia = from.MaxMilitia;
-            if (from.ClanGender != null) into.ClanGender = from.ClanGender;
-            if (from.Ship != null) into.Ship = from.Ship;
+            if (_usableScenesByMfId.TryGetValue(mfId, out IReadOnlyList<string>? cached))
+                return cached;
+
+            var usableScenes = new List<string>();
+            List<string>? configScenes = GetMFConfig(mfId)?.Scenes;
+            if (configScenes != null)
+            {
+                foreach (string sceneId in configScenes)
+                {
+                    if (SceneCatalog.Usable(sceneId))
+                        usableScenes.Add(sceneId);
+                    else
+                        IMFDiagnostics.Info($"[Config] faction {mfId}: scene '{sceneId}' is in no loaded module, or is not usable for a battle, ignored");
+                }
+            }
+            _usableScenesByMfId[mfId] = usableScenes;
+            return usableScenes;
+        }
+
+        /// <summary>
+        /// Copies every value that is set in a later row over the merged config, values the row leaves out stay as they are.
+        /// </summary>
+        private static void ApplyOverrides(MFConfig merged, MFConfig overrides)
+        {
+            if (overrides.Enabled.HasValue) merged.Enabled = overrides.Enabled;
+            if (overrides.Hideouts.HasValue) merged.Hideouts = overrides.Hideouts;
+            if (overrides.Scenes != null) merged.Scenes = new List<string>(overrides.Scenes);
+            if (overrides.NumActiveHideouts.HasValue) merged.NumActiveHideouts = overrides.NumActiveHideouts;
+            if (overrides.NumMilitiaFirstTime.HasValue) merged.NumMilitiaFirstTime = overrides.NumMilitiaFirstTime;
+            if (overrides.NumMilitiaPostRaid.HasValue) merged.NumMilitiaPostRaid = overrides.NumMilitiaPostRaid;
+            if (overrides.NumLvl2Militia.HasValue) merged.NumLvl2Militia = overrides.NumLvl2Militia;
+            if (overrides.NumLvl3Militia.HasValue) merged.NumLvl3Militia = overrides.NumLvl3Militia;
+            if (overrides.MaxMilitia.HasValue) merged.MaxMilitia = overrides.MaxMilitia;
+            if (overrides.ClanGender.HasValue) merged.ClanGender = overrides.ClanGender;
         }
 
         /// <summary>
         /// Reads one MFData row. Skips rows with no minor_faction and rows for modules that aren't loaded.
         /// </summary>
-        /// <param name="order">position of the row in the file, breaks ties between rows of the same module</param>
-        private void AddRow(XmlElement e, IReadOnlyList<string> loadedModules, int order)
+        /// <param name="rowNumber">position of the row in the file, breaks ties between rows of the same module</param>
+        private void AddRow(XmlElement row, string[] loadedModules, int rowNumber)
         {
-            string id = e.GetAttribute("minor_faction").Trim();
-            if (id.StartsWith("Faction.", StringComparison.Ordinal))
-                id = id.Substring("Faction.".Length);
-            if (id.Length == 0)
+            string mfId = row.GetAttribute("minor_faction").Trim();
+            if (mfId.StartsWith("Faction.", StringComparison.Ordinal))
+                mfId = mfId.Substring("Faction.".Length);
+            if (mfId.Length == 0)
             {
-                Log.Add($"mf_data.xml: row '{e.GetAttribute("id")}' has no minor_faction, ignored");
+                IMFDiagnostics.Verbose($"[Config] mf_data.xml: row '{row.GetAttribute("id")}' has no minor_faction, ignored");
                 return;
             }
 
             int moduleRank = -1;
-            string module = e.GetAttribute("module").Trim();
+            string module = row.GetAttribute("module").Trim();
             if (module.Length > 0)
             {
-                moduleRank = IndexOfModule(loadedModules, module);
+                moduleRank = Array.FindIndex(loadedModules, loaded => string.Equals(loaded, module, StringComparison.OrdinalIgnoreCase));
                 if (moduleRank < 0)
                     return;   // row is for a module that isn't loaded, skip it
             }
 
-            foreach (XmlAttribute a in e.Attributes)
-                if (!Known.Contains(a.Name))
-                    Log.Add($"faction {id}: unknown attribute '{a.Name}' ignored");
+            foreach (XmlAttribute attribute in row.Attributes)
+                if (!SupportedConfigOptions.Contains(attribute.Name))
+                    IMFDiagnostics.Verbose($"[Config] faction {mfId}: unknown attribute '{attribute.Name}' ignored");
 
-            var v = new FactionConfig
+            var mfConfig = new MFConfig
             {
-                Enabled = ReadBool(e, "enabled", id),
-                Hideouts = ReadInt(e, "hideouts", id),
-                Scenes = ReadScenes(e, id),
-                NumActiveHideouts = ReadInt(e, "num_active_hideouts", id),
-                NumMilitiaFirstTime = ReadInt(e, "num_militia_first_time", id),
-                NumMilitiaPostRaid = ReadInt(e, "num_militia_post_raid", id),
-                NumLvl2Militia = ReadInt(e, "num_lvl2_militia", id),
-                NumLvl3Militia = ReadInt(e, "num_lvl3_militia", id),
-                MaxMilitia = ReadInt(e, "max_militia", id),
-                ClanGender = ReadGender(e, id),
-                Ship = ReadShip(e)
+                Enabled = ReadBool(row, "enabled", mfId),
+                Hideouts = ReadNonNegativeInt(row, "hideouts", mfId),
+                Scenes = ReadScenes(row, mfId),
+                NumActiveHideouts = ReadNonNegativeInt(row, "num_active_hideouts", mfId),
+                NumMilitiaFirstTime = ReadNonNegativeInt(row, "num_militia_first_time", mfId),
+                NumMilitiaPostRaid = ReadNonNegativeInt(row, "num_militia_post_raid", mfId),
+                NumLvl2Militia = ReadNonNegativeInt(row, "num_lvl2_militia", mfId),
+                NumLvl3Militia = ReadNonNegativeInt(row, "num_lvl3_militia", mfId),
+                MaxMilitia = ReadNonNegativeInt(row, "max_militia", mfId),
+                ClanGender = ReadGender(row, mfId)
             };
 
-            if (!_rows.TryGetValue(id, out List<Row>? list))
-                _rows[id] = list = new List<Row>();
-            list.Add(new Row { ModuleRank = moduleRank, Order = order, Values = v });
+            if (!_rowsByMfId.TryGetValue(mfId, out List<Row>? rows))
+                _rowsByMfId[mfId] = rows = new List<Row>();
+            rows.Add(new Row { ModuleRank = moduleRank, RowNumber = rowNumber, Values = mfConfig });
             RowCount++;
         }
 
-        private static int IndexOfModule(IReadOnlyList<string> modules, string id)
+        private static bool? ReadBool(XmlElement row, string attributeName, string mfId)
         {
-            for (int i = 0; i < modules.Count; i++)
-                if (string.Equals(modules[i], id, StringComparison.OrdinalIgnoreCase))
-                    return i;
-            return -1;
+            if (!row.HasAttribute(attributeName))
+                return null;
+            string value = row.GetAttribute(attributeName).Trim().ToLowerInvariant();
+            switch (value)
+            {
+                case "true":
+                    return true;
+                case "false":
+                    return false;
+                default:
+                    IMFDiagnostics.Verbose($"[Config] faction {mfId}: {attributeName}='{value}' is not true/false, ignored");
+                    return null;
+            }
         }
 
-        private bool? ReadBool(XmlElement e, string name, string id)
+        // 0 is allowed (e.g. num_active_hideouts="0"), negative numbers are not
+        private static int? ReadNonNegativeInt(XmlElement row, string attributeName, string mfId)
         {
-            if (!e.HasAttribute(name))
+            if (!row.HasAttribute(attributeName))
                 return null;
-            string s = e.GetAttribute(name).Trim();
-            if (string.Equals(s, "true", StringComparison.OrdinalIgnoreCase)) return true;
-            if (string.Equals(s, "false", StringComparison.OrdinalIgnoreCase)) return false;
-            Log.Add($"faction {id}: {name}='{s}' is not true/false, ignored");
+            string value = row.GetAttribute(attributeName).Trim();
+            if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int number) && number >= 0)
+                return number;
+            IMFDiagnostics.Verbose($"[Config] faction {mfId}: {attributeName}='{value}' is not a whole number >= 0, ignored");
             return null;
         }
 
-        private int? ReadInt(XmlElement e, string name, string id)
+        private static List<string>? ReadScenes(XmlElement row, string mfId)
         {
-            if (!e.HasAttribute(name))
-                return null;
-            string s = e.GetAttribute(name).Trim();
-            if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n >= 0)
-                return n;
-            Log.Add($"faction {id}: {name}='{s}' is not a whole number >= 0, ignored");
-            return null;
-        }
-
-        private List<string>? ReadScenes(XmlElement e, string id)
-        {
-            if (!e.HasAttribute("scenes"))
+            if (!row.HasAttribute("scenes"))
                 return null;
             var scenes = new List<string>();
-            foreach (string part in e.GetAttribute("scenes").Split(','))
+            foreach (string sceneEntry in row.GetAttribute("scenes").Split(','))
             {
-                string s = part.Trim();
-                if (s.Length > 0 && !scenes.Contains(s))
-                    scenes.Add(s);
+                string sceneId = sceneEntry.Trim();
+                if (sceneId.Length > 0 && !scenes.Contains(sceneId))
+                    scenes.Add(sceneId);
             }
             if (scenes.Count == 0)
             {
-                Log.Add($"faction {id}: scenes is empty, ignored");
+                IMFDiagnostics.Verbose($"[Config] faction {mfId}: scenes is empty, ignored");
                 return null;
             }
             return scenes;
         }
 
-        // Hull ids only get checked when used, a missing DLC hull doesn't break anything.
-        private static string? ReadShip(XmlElement e)
-        {
-            string s = e.GetAttribute("ship").Trim();
-            return s.Length == 0 ? null : s;
-        }
-
         /// <summary>
         /// Reads clan_gender as Male, Female or Any, in any case.
         /// </summary>
-        private string? ReadGender(XmlElement e, string id)
+        private static IMFModels.Gender? ReadGender(XmlElement row, string mfId)
         {
-            if (!e.HasAttribute("clan_gender"))
+            if (!row.HasAttribute("clan_gender"))
                 return null;
-            string s = e.GetAttribute("clan_gender").Trim();
-            if (string.Equals(s, "male", StringComparison.OrdinalIgnoreCase)) return "Male";
-            if (string.Equals(s, "female", StringComparison.OrdinalIgnoreCase)) return "Female";
-            if (string.Equals(s, "any", StringComparison.OrdinalIgnoreCase)) return "Any";
-            Log.Add($"faction {id}: clan_gender='{s}' must be Male, Female or Any, ignored");
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// Read-only access to the config for the hideout generator and scene picking. Checks that listed scenes actually exist.
-    /// </summary>
-    public sealed class ConfigView
-    {
-        private static readonly IReadOnlyList<string> NoScenes = new List<string>();
-
-        private readonly IMFConfig _config;
-        private readonly Func<string, bool> _sceneExists;
-        private readonly Action<string>? _log;
-        private readonly Dictionary<string, IReadOnlyList<string>> _scenes = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
-
-        public ConfigView(IMFConfig config, Func<string, bool> sceneExists, Action<string>? log = null)
-        {
-            _config = config;
-            _sceneExists = sceneExists;
-            _log = log;
-        }
-
-        public bool IsEnabled(string clanId) => _config.For(clanId)?.Enabled ?? true;
-
-        public int? HideoutCount(string clanId) => _config.For(clanId)?.Hideouts;
-
-        public int? NumActiveHideouts(string clanId) => _config.For(clanId)?.NumActiveHideouts;
-
-        /// <summary>
-        /// Gets the scenes listed for a clan. Only scenes from a loaded module count, so a typo can't make it into an attack.
-        /// </summary>
-        public IReadOnlyList<string> Scenes(string clanId)
-        {
-            if (_scenes.TryGetValue(clanId, out IReadOnlyList<string>? cached))
-                return cached;
-            IReadOnlyList<string> result = NoScenes;
-            List<string>? wanted = _config.For(clanId)?.Scenes;
-            if (wanted != null)
+            string value = row.GetAttribute("clan_gender").Trim().ToLowerInvariant();
+            switch (value)
             {
-                var valid = new List<string>();
-                foreach (string s in wanted)
-                {
-                    if (_sceneExists(s))
-                        valid.Add(s);
-                    else
-                        _log?.Invoke($"faction {clanId}: scene '{s}' is in no loaded module, or is not usable for a battle, ignored");
-                }
-                result = valid;
+                case "male":
+                    return IMFModels.Gender.Male;
+                case "female":
+                    return IMFModels.Gender.Female;
+                case "any":
+                    return IMFModels.Gender.Any;
+                default:
+                    IMFDiagnostics.Verbose($"[Config] faction {mfId}: clan_gender='{value}' must be Male, Female or Any, ignored");
+                    return null;
             }
-            _scenes[clanId] = result;
-            return result;
         }
     }
 }

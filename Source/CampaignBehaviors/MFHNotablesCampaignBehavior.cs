@@ -171,10 +171,10 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
                     notable.SetHasMet();
 
                 // village notables can end up as gang leaders, turn them back into preachers
-                foreach (Hero h in Hero.AllAliveHeroes)
+                foreach (Hero aliveHero in Hero.AllAliveHeroes)
                 {
-                    if (h.IsNotable && h.IsGangLeader && h.CurrentSettlement?.IsVillage == true)
-                        h.SetNewOccupation(Occupation.Preacher);
+                    if (aliveHero.IsNotable && aliveHero.IsGangLeader && aliveHero.CurrentSettlement?.IsVillage == true)
+                        aliveHero.SetNewOccupation(Occupation.Preacher);
                 }
             }
 

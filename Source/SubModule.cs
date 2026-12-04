@@ -24,7 +24,7 @@ namespace ImprovedMinorFactions
 
     /// <summary>
     /// Entry point of the mod. Applies the Harmony patches, adds the campaign behaviors and game models,
-    /// and registers the camp and MFData types with the object manager.
+    /// and registers the camp type with the object manager.
     /// </summary>
     public class SubModule : MBSubModuleBase
     {
@@ -98,25 +98,21 @@ namespace ImprovedMinorFactions
             starter.AddModel(new IMFPartySizeLimitModel(partySizeLimitModel));
         }
         /// <summary>
-        /// Clears everything kept between campaigns: the manager, captured XML, generated camp ids, config, logs and placement data.
+        /// Clears everything kept between campaigns: the manager, captured XML, config, logs and map models.
         /// </summary>
         public override void OnGameEnd(Game game)
         {
             IMFManager.ClearManager();
-            ImprovedMinorFactions.Patches.LoadXmlHideoutsPatch.Registry.Clear();
-            GeneratedHideouts.Clear();
-            ImprovedMinorFactions.Source.CampaignBehaviors.HordeHelper.ClearCache();
-            ImprovedMinorFactions.ConfigLoader.Reset();
+            LoadXmlHideoutsPatch.Registry.Clear();
+            HordeHelper.ClearCache();
+            ConfigLoader.Reset();
             IMFDiagnostics.ResetLogOnce();
-            HideoutPlacement.ForgetAnchors();
-            HideoutPlacement.ResetWaterCheck();
-            ImprovedMinorFactions.Patches.SettlementVisualMFHideoutMapEntityPatch.ForgetModels();
-            ImprovedMinorFactions.Patches.PartyOverHideoutPatch.ForgetAll();
-            ImprovedMinorFactions.Source.CampaignBehaviors.MFHideoutVisitorCampaignBehavior.ClearCurrent();
+            SettlementVisualMFHideoutMapEntityPatch.ForgetModels();
+            MFHideoutVisitorCampaignBehavior.ClearCurrent();
         }
 
         /// <summary>
-        /// Registers the camp component and MFData types and loads mf_data.xml for campaign games.
+        /// Registers the camp component type for campaign games.
         /// </summary>
         public override void BeginGameStart(Game game)
         {
@@ -124,8 +120,6 @@ namespace ImprovedMinorFactions
             if (game.GameType is Campaign || game.GameType.GetType().Name == "CampaignStoryMode")
             {
                 game.ObjectManager.RegisterType<MinorFactionHideout>("MinorFactionHideout", "Components", 99U);
-                game.ObjectManager.RegisterType<MFData>("MFData", "MFDatas", 100U);
-                MBObjectManager.Instance.LoadXML("MFDatas", false);
             }
         }
         /// <summary>
@@ -145,7 +139,6 @@ namespace ImprovedMinorFactions
             ValidateGameModel(Campaign.Current.Models.BanditDensityModel);
             ValidateGameModel(Campaign.Current.Models.PartySizeLimitModel);
 
-            HideoutPlacement.ValidateAllHideouts();
         }
 
         /// <summary>

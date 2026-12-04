@@ -6,6 +6,8 @@ using HarmonyLib;
 using TaleWorlds.CampaignSystem;
 using TaleWorlds.CampaignSystem.Settlements;
 using TaleWorlds.Core;
+using TaleWorlds.Engine;
+using Path = System.IO.Path;
 using TaleWorlds.Library;
 using TaleWorlds.ModuleManager;
 using TaleWorlds.ObjectSystem;
@@ -21,6 +23,7 @@ namespace ImprovedMinorFactions.Patches
     public class LoadXmlHideoutsPatch
     {
         internal static readonly ClanRegistry Registry = new ClanRegistry();
+        // ids of clans that another mod spawns later through CustomPartySpawns.xml, their camps wait for the first party
         internal static readonly HashSet<string> SpawnGatedClans = new HashSet<string>(StringComparer.Ordinal);
 
         /// <summary>
@@ -29,91 +32,63 @@ namespace ImprovedMinorFactions.Patches
         private static void FindSpawnGatedClans()
         {
             SpawnGatedClans.Clear();
+            // reads other modules' files, which can be locked or not valid xml
             try
             {
-                foreach (string module in TaleWorlds.Engine.Utilities.GetModulesNames())
+                foreach (string moduleId in Utilities.GetModulesNames())
                 {
-                    string file = System.IO.Path.Combine(TaleWorlds.ModuleManager.ModuleHelper.GetModuleFullPath(module), ExternalSpawns.FileName);
-                    if (!System.IO.File.Exists(file))
+                    string spawnsFile = Path.Combine(ModuleHelper.GetModuleFullPath(moduleId), ExternalSpawns.FileName);
+                    if (!File.Exists(spawnsFile))
                         continue;
-                    foreach (string id in ExternalSpawns.ParseClanIds(System.IO.File.ReadAllText(file)))
-                        SpawnGatedClans.Add(id);
+                    foreach (string clanId in ExternalSpawns.ParseClanIds(File.ReadAllText(spawnsFile)))
+                        SpawnGatedClans.Add(clanId);
                 }
                 if (SpawnGatedClans.Count > 0)
                     IMFDiagnostics.Info("[Hideouts] spawn-gated clans: " + string.Join(", ", SpawnGatedClans));
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("FindSpawnGatedClans failed:", e);
+                IMFDiagnostics.Log("FindSpawnGatedClans failed:", ex);
             }
         }
-
 
         [HarmonyPriority(Priority.First)]
         static void Prefix(XmlDocument doc, bool isDevelopment)
         {
-            try
+            string? rootName = doc?.DocumentElement?.Name;
+            if (rootName == "Factions")
             {
-                string? rootName = doc?.DocumentElement?.Name;
-                if (doc == null || rootName == null)
-                    return;
-
-                if (rootName == "Factions")
-                {
-                    Registry.Capture(doc);
-                    FindSpawnGatedClans();
-                    IMFDiagnostics.Info($"[Hideouts] Factions document captured, registry clans={Registry.Count}");
-                    return;
-                }
-                if (rootName == "MFDatas")
-                {
-                    Registry.CaptureMfData(doc);
-                    return;
-                }
-                if (rootName == "SPCultures" || rootName == "Cultures")
-                {
-                    Registry.CaptureCultures(doc);
-                    IMFDiagnostics.Info($"[Hideouts] {rootName} document captured, bandit cultures={Registry.BanditCultureCount}");
-                    return;
-                }
-                if (rootName != "Settlements")
-                    return;
-
-                if (IsSavedCampaign())
-                {
-                    // a load skips Factions, so read the spawn-gated clans from the module files
-                    FindSpawnGatedClans();
-                    ApplyFromSave(doc);
-                    return;
-                }
-
-                GeneratorOptions options = GeneratorOptions.Load(OptionsPath());
-                GeneratorReport report = HideoutGenerator.Apply(doc, Registry, options, ClanExists, BuildContext(doc), ConfigLoader.View);
-                foreach (string line in report.Lines)
-                    IMFDiagnostics.Verbose("[Hideouts] " + line);
-                IMFDiagnostics.Info(report.Summary());
+                Registry.Capture(doc!);
+                FindSpawnGatedClans();
+                IMFDiagnostics.Info($"[Hideouts] Factions document captured, registry clans={Registry.Count}");
             }
-            catch (Exception ex)
+            else if (rootName == "SPCultures" || rootName == "Cultures")
             {
-                IMFDiagnostics.Log("[Hideouts] failed, Settlements document left as loaded:", ex);
+                Registry.CaptureCultures(doc!);
+                IMFDiagnostics.Info($"[Hideouts] {rootName} document captured, bandit cultures={Registry.BanditCultureCount}");
             }
-        }
-
-        /// <summary>
-        /// Checks if the settlements are being read for a saved game rather than a new one.
-        /// </summary>
-        // Settlements is reread on load but Factions isn't, so follow the save (HideoutGenerator.ApplySaved)
-        private static bool IsSavedCampaign()
-        {
-            try
+            else if (rootName == "Settlements")
             {
-                return Campaign.Current != null
-                    && Campaign.Current.CampaignGameLoadingType == Campaign.GameLoadingType.SavedCampaign;
-            }
-            catch (Exception e)
-            {
-                IMFDiagnostics.Verbose($"[Hideouts] could not tell a loaded save from a new campaign: {e.Message}");
-                return false;
+                // the generator works on whatever settlements other mods ship and reads our option files, a broken row or file must not stop the load
+                try
+                {
+                    if (Helpers.IsLoadingSavedCampaign())
+                    {
+                        // a load skips Factions, so read the spawn-gated clans from the module files
+                        FindSpawnGatedClans();
+                        ApplyFromSave(doc!);
+                    }
+                    else
+                    {
+                        GeneratorOptions options = GeneratorOptions.Load(OptionsPath());
+                        GeneratorReport report = HideoutGenerator.Apply(doc!, Registry, options, ClanExists, BuildContext(doc!), ConfigLoader.Config);
+                        IMFDiagnostics.Info(report.Summary());
+                    }
+                }
+                catch (Exception ex)
+                {
+                    IMFDiagnostics.Log("[Hideouts] failed, Settlements document left as loaded:", ex);
+                }
             }
         }
 
@@ -122,81 +97,51 @@ namespace ImprovedMinorFactions.Patches
         /// </summary>
         private static void ApplyFromSave(XmlDocument doc)
         {
-            int found = 0;
+            int foundInSave = 0;
             GeneratorReport report = HideoutGenerator.ApplySaved(doc,
-                SavedHideoutOf,
-                id =>
+                GetSavedHideout,
+                settlementId =>
                 {
-                    bool inSave = SavedSettlement(id) != null;
+                    bool inSave = GetSavedSettlement(settlementId) != null;
                     if (inSave)
-                        found++;
+                        foundInSave++;
                     return inSave;
                 },
                 ClanExists,
                 IsBanditCulture,
                 BuildContext(doc),
-                ConfigLoader.View);
-            foreach (string line in report.Lines)
-                IMFDiagnostics.Verbose("[Hideouts] " + line);
-            IMFDiagnostics.Info(report.SavedSummary() + $" settlements_found_in_save={found}");
+                ConfigLoader.Config);
+            IMFDiagnostics.Info(report.SavedSummary() + $" settlements_found_in_save={foundInSave}");
         }
 
-        private static Settlement? SavedSettlement(string id)
-        {
-            try
-            {
-                return MBObjectManager.Instance?.GetObject<Settlement>(id) ?? Settlement.Find(id);
-            }
-            catch
-            {
-                return null;
-            }
-        }
+        private static Settlement? GetSavedSettlement(string settlementId) => MBObjectManager.Instance?.GetObject<Settlement>(settlementId);
 
-        private static SavedHideout? SavedHideoutOf(string id)
+        /// <summary>
+        /// Gets the owner and culture a camp had in the save.
+        /// </summary>
+        /// <returns>the saved camp, or null if the settlement isn't a camp in the save</returns>
+        private static SavedHideout? GetSavedHideout(string settlementId)
         {
-            Settlement? s = SavedSettlement(id);
-            if (!(s?.SettlementComponent is MinorFactionHideout mfh) || mfh.OwnerClan == null)
+            Settlement? settlement = GetSavedSettlement(settlementId);
+            if (!(settlement?.SettlementComponent is MinorFactionHideout mfHideout) || mfHideout.OwnerClan == null)
                 return null;
-            Clan owner = mfh.OwnerClan;
-            Vec2 saved = mfh.SavedPosition;
+            Clan owner = mfHideout.OwnerClan;
             return new SavedHideout
             {
                 OwnerId = owner.StringId,
-                CultureRef = owner.Culture != null ? "Culture." + owner.Culture.StringId : null,
-                HasPosition = mfh.HasSavedPosition,
-                X = saved.X,
-                Y = saved.Y
+                CultureRef = owner.Culture != null ? "Culture." + owner.Culture.StringId : null
             };
         }
 
         private static bool IsBanditCulture(string cultureRef)
         {
-            try
-            {
-                string id = cultureRef.StartsWith("Culture.", StringComparison.Ordinal) ? cultureRef.Substring("Culture.".Length) : cultureRef;
-                return MBObjectManager.Instance?.GetObject<CultureObject>(id)?.IsBandit ?? false;
-            }
-            catch
-            {
-                return false;
-            }
+            string cultureId = ClanRegistry.StripPrefix(cultureRef, "Culture.");
+            return MBObjectManager.Instance?.GetObject<CultureObject>(cultureId)?.IsBandit ?? false;
         }
 
-        private static bool ClanExists(string id)
-        {
-            try
-            {
-                return MBObjectManager.Instance?.GetObject<Clan>(id) != null;
-            }
-            catch
-            {
-                return false;
-            }
-        }
+        private static bool ClanExists(string clanId) => MBObjectManager.Instance?.GetObject<Clan>(clanId) != null;
 
-
-        private static string OptionsPath() => Path.Combine(ConfigLoader.ModuleDir(), "ModuleData", "imf_hideouts.xml");
+        private static string OptionsPath() => Path.Combine(Helpers.GetModuleFolder(), "ModuleData", "imf_hideouts.xml");
 
         /// <summary>
         /// Gathers what the generator needs from the loaded settlements, our shipped settlements.xml and the base game's.
@@ -205,10 +150,11 @@ namespace ImprovedMinorFactions.Patches
         /// <returns>the context, or null if a file is missing or reading failed</returns>
         private static GeneratorContext? BuildContext(XmlDocument loaded)
         {
+            // reads two settlements.xml files from disk, either can be missing, locked or broken
             try
             {
-                string module = ConfigLoader.ModuleDir();
-                string shippedPath = Path.Combine(module, "ModuleData", "settlements.xml");
+                string moduleFolder = Helpers.GetModuleFolder();
+                string shippedPath = Path.Combine(moduleFolder, "ModuleData", "settlements.xml");
                 // not next to us when IMF comes from the workshop folder
                 string basePath = Path.Combine(ModuleHelper.GetModuleFullPath("SandBox"), "ModuleData", "settlements.xml");
                 if (!File.Exists(shippedPath) || !File.Exists(basePath))

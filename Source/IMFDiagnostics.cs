@@ -23,6 +23,7 @@ namespace ImprovedMinorFactions.Patches
         {
             lock (Gate)
             {
+                // writes to the log file, which can be locked
                 try
                 {
                     if (_writer == null)
@@ -47,6 +48,7 @@ namespace ImprovedMinorFactions.Patches
         /// </summary>
         private static void RotateIfTooBig()
         {
+            // renames the log file, which can be locked
             try
             {
                 if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxLogBytes)
@@ -63,6 +65,7 @@ namespace ImprovedMinorFactions.Patches
 
         private static void CloseWriter()
         {
+            // closing the log file can fail if the disk went away
             try
             {
                 _writer?.Dispose();
@@ -78,11 +81,11 @@ namespace ImprovedMinorFactions.Patches
         /// Writes an exception with its stack trace.
         /// </summary>
         /// <param name="label">what was being done when it failed</param>
-        internal static void Log(string label, Exception e)
+        internal static void Log(string label, Exception exception)
         {
-            if (e == null)
+            if (exception == null)
                 return;
-            Write($"[{DateTime.Now:HH:mm:ss.fff}] {label}{Environment.NewLine}{e}{Environment.NewLine}{new string('-', 80)}{Environment.NewLine}");
+            Write($"[{DateTime.Now:HH:mm:ss.fff}] {label}{Environment.NewLine}{exception}{Environment.NewLine}{new string('-', 80)}{Environment.NewLine}");
         }
 
         // per-frame code would fill the log, so only the first error of each kind is written
@@ -91,14 +94,14 @@ namespace ImprovedMinorFactions.Patches
         /// <summary>
         /// Writes an exception only the first time this label is seen. Per-frame code would fill the log otherwise.
         /// </summary>
-        internal static void LogOnce(string label, Exception e)
+        internal static void LogOnce(string label, Exception exception)
         {
             lock (Gate)
             {
                 if (!LoggedOnce.Add(label))
                     return;
             }
-            Log(label, e);
+            Log(label, exception);
         }
 
         /// <summary>

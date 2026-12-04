@@ -19,6 +19,7 @@ namespace ImprovedMinorFactions.Patches
     {
         static void Prefix(AiVisitSettlementBehavior __instance)
         {
+            // reads a private field by reflection
             try
             {
                 var dict = AccessTools.Field(typeof(AiVisitSettlementBehavior), "_numberOfAlliedMobilePartiesTargetingSettlement")?.GetValue(__instance) as Dictionary<Settlement, int>;
@@ -32,9 +33,9 @@ namespace ImprovedMinorFactions.Patches
                     }
                 }
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("RefreshTheTargetingSettlementDictionary patch failed:", e);
+                IMFDiagnostics.Log("RefreshTheTargetingSettlementDictionary patch failed:", ex);
             }
         }
     }

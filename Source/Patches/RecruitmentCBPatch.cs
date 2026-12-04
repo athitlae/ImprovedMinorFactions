@@ -43,7 +43,7 @@ namespace ImprovedMinorFactions.Patches
                         var upgradeLen = volunteerTypes[i]?.UpgradeTargets.Length ?? 0;
                         if (volunteerTypes[i] == null)
                         {
-                            volunteerTypes[i] = Helpers.GetEntryTroop(mfHideout.OwnerClan!) ?? basicVolunteer;
+                            volunteerTypes[i] = Helpers.PickLowestTierTroop(mfHideout.OwnerClan!) ?? basicVolunteer;
                         }
                         else if (upgradeLen != 0
                             && volunteerTypes[i].Tier < Campaign.Current.Models.VolunteerModel.MaxVolunteerTier

@@ -1,26 +1,19 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using System.Xml;
 using TaleWorlds.CampaignSystem.Settlements;
 using TaleWorlds.CampaignSystem;
 using TaleWorlds.Library;
-using TaleWorlds.ObjectSystem;
-using ImprovedMinorFactions.Patches;
 
 namespace ImprovedMinorFactions
 {
     /// <summary>
     /// A minor faction's camp settings and its list of camps. The numbers come from IMFModels defaults with mf_data.xml on top.
     /// </summary>
-    public class MFData : MBObjectBase
+    public class MFData
     {
-        public MFData()
-        {
-        }
-
         public MFData(Clan c)
         {
             InitData(c);
@@ -55,27 +48,18 @@ namespace ImprovedMinorFactions
         /// </summary>
         private void ApplyConfig()
         {
-            FactionConfig? f = ConfigLoader.For(mfClan?.StringId);
-            if (f == null)
+            MFConfig? mfConfig = ConfigLoader.GetMFConfig(mfClan?.StringId);
+            if (mfConfig == null)
                 return;
-            if (f.NumActiveHideouts.HasValue) NumActiveHideouts = f.NumActiveHideouts.Value;
-            if (f.NumMilitiaFirstTime.HasValue) NumMilitiaFirstTime = f.NumMilitiaFirstTime.Value;
-            if (f.NumMilitiaPostRaid.HasValue) NumMilitiaPostRaid = f.NumMilitiaPostRaid.Value;
-            if (f.NumLvl2Militia.HasValue) NumLvl2Militia = f.NumLvl2Militia.Value;
-            if (f.NumLvl3Militia.HasValue) NumLvl3Militia = f.NumLvl3Militia.Value;
-            if (f.MaxMilitia.HasValue) MaxMilitia = f.MaxMilitia.Value;
-            if (f.ClanGender != null)
-                ClanGender = f.ClanGender == "Male" ? IMFModels.Gender.Male
-                           : f.ClanGender == "Female" ? IMFModels.Gender.Female
-                           : IMFModels.Gender.Any;
-            if (f.Enabled == false)
+            if (mfConfig.NumActiveHideouts.HasValue) NumActiveHideouts = mfConfig.NumActiveHideouts.Value;
+            if (mfConfig.NumMilitiaFirstTime.HasValue) NumMilitiaFirstTime = mfConfig.NumMilitiaFirstTime.Value;
+            if (mfConfig.NumMilitiaPostRaid.HasValue) NumMilitiaPostRaid = mfConfig.NumMilitiaPostRaid.Value;
+            if (mfConfig.NumLvl2Militia.HasValue) NumLvl2Militia = mfConfig.NumLvl2Militia.Value;
+            if (mfConfig.NumLvl3Militia.HasValue) NumLvl3Militia = mfConfig.NumLvl3Militia.Value;
+            if (mfConfig.MaxMilitia.HasValue) MaxMilitia = mfConfig.MaxMilitia.Value;
+            if (mfConfig.ClanGender.HasValue) ClanGender = mfConfig.ClanGender.Value;
+            if (mfConfig.Enabled == false)
                 NumActiveHideouts = 0;
-        }
-
-        // The game's XML loader has to skip mf_data.xml, a row for a missing clan crashes some maps.
-        public override void Deserialize(MBObjectManager objectManager, XmlNode node)
-        {
-            base.Deserialize(objectManager, node);
         }
 
         internal void AddMFHideout(MinorFactionHideout mfh)

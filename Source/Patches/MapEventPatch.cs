@@ -71,7 +71,7 @@ namespace ImprovedMinorFactions.Source.Patches
 
             MinorFactionHideout mfh = Helpers.GetMFHideout(hideoutSettlement)!;
             int count = Math.Max(5, IMFModels.NumMilitiaPostRaid(mfh.OwnerClan));
-            var parts = Helpers.SplitEntryTroops(mfh.OwnerClan, count);
+            var parts = Helpers.SplitAmongLowestTierTroops(mfh.OwnerClan, count);
             if (parts.Count == 0)
                 return true;
 

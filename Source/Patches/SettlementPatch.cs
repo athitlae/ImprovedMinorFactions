@@ -55,7 +55,7 @@ namespace ImprovedMinorFactions.Patches
                 return false;
 
             Helpers.removeMilitiaImposters(__instance);
-            foreach ((CharacterObject troop, int count) in Helpers.SplitEntryTroops(mfHideout.OwnerClan, militiaNumberToAdd))
+            foreach ((CharacterObject troop, int count) in Helpers.SplitAmongLowestTierTroops(mfHideout.OwnerClan, militiaNumberToAdd))
                 militiaParty.MemberRoster.AddToCounts(troop, count);
             
             return false;
@@ -72,10 +72,8 @@ namespace ImprovedMinorFactions.Patches
     {
         static void Postfix(Settlement __instance, MBObjectManager objectManager, XmlNode node)
         {
+            // rows converted from bandit hideouts by HideoutGenerator
             bool generated = node?.Attributes?["imf_generated"] != null;
-            if (generated)
-                GeneratedHideouts.Add(__instance.StringId);
-
             MinorFactionHideout? mfHideout = Helpers.GetMFHideout(__instance);
             if (mfHideout == null || node == null)
                 return;

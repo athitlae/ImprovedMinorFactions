@@ -146,9 +146,9 @@ namespace ImprovedMinorFactions
         /// </summary>
         public static int NumMilitiaFirstTime(Clan c)
         {
-            var config = ConfigLoader.For(c?.StringId);
-            if (config?.NumMilitiaFirstTime.HasValue == true)
-                return config.NumMilitiaFirstTime.Value;
+            MFConfig? mfConfig = ConfigLoader.GetMFConfig(c?.StringId);
+            if (mfConfig?.NumMilitiaFirstTime.HasValue == true)
+                return mfConfig.NumMilitiaFirstTime.Value;
 
             if (c != null && c.IsNomad)
                 return MBRandom.RandomInt(85, 116) + (c.Tier * 6);
@@ -161,9 +161,9 @@ namespace ImprovedMinorFactions
         /// </summary>
         public static int NumMilitiaPostRaid(Clan c)
         {
-            var config = ConfigLoader.For(c?.StringId);
-            if (config?.NumMilitiaPostRaid.HasValue == true)
-                return config.NumMilitiaPostRaid.Value;
+            MFConfig? mfConfig = ConfigLoader.GetMFConfig(c?.StringId);
+            if (mfConfig?.NumMilitiaPostRaid.HasValue == true)
+                return mfConfig.NumMilitiaPostRaid.Value;
 
             if (c != null && c.IsNomad)
                 return 60 + (c.Tier * 3);
@@ -176,9 +176,9 @@ namespace ImprovedMinorFactions
         /// </summary>
         public static int NumLvl3Militia(Clan c)
         {
-            var config = ConfigLoader.For(c?.StringId);
-            if (config?.NumLvl3Militia.HasValue == true)
-                return config.NumLvl3Militia.Value;
+            MFConfig? mfConfig = ConfigLoader.GetMFConfig(c?.StringId);
+            if (mfConfig?.NumLvl3Militia.HasValue == true)
+                return mfConfig.NumLvl3Militia.Value;
 
             if (c != null && c.IsNomad)
                 return 10 + (c.Tier * 2);
@@ -191,9 +191,9 @@ namespace ImprovedMinorFactions
         /// </summary>
         public static int NumLvl2Militia(Clan c)
         {
-            var config = ConfigLoader.For(c?.StringId);
-            if (config?.NumLvl2Militia.HasValue == true)
-                return config.NumLvl2Militia.Value;
+            MFConfig? mfConfig = ConfigLoader.GetMFConfig(c?.StringId);
+            if (mfConfig?.NumLvl2Militia.HasValue == true)
+                return mfConfig.NumLvl2Militia.Value;
 
             if (c != null && c.IsNomad)
                 return 15 + (c.Tier * 3);
@@ -206,9 +206,9 @@ namespace ImprovedMinorFactions
         /// </summary>
         public static int MaxMilitia(Clan c, float hearth = 200f)
         {
-            var config = ConfigLoader.For(c?.StringId);
-            if (config?.MaxMilitia.HasValue == true)
-                return config.MaxMilitia.Value;
+            MFConfig? mfConfig = ConfigLoader.GetMFConfig(c?.StringId);
+            if (mfConfig?.MaxMilitia.HasValue == true)
+                return mfConfig.MaxMilitia.Value;
 
             if (c != null && c.IsNomad)
                 return 140 + (c.Tier * 15) + (int)(hearth * 0.10f);

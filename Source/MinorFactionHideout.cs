@@ -46,7 +46,6 @@ namespace ImprovedMinorFactions
     /// The settlement component of a minor faction camp. Holds the camp's state (active, spotted, hearth, owner, saved position),
     /// handles activating it with notables and militia, moving to another camp after a raid or a nomad move, and the daily militia and hearth growth.
     /// </summary>
-    // ISpottable is gone since 1.5.4 so we track IsSpotted ourselves
     public class MinorFactionHideout : SettlementComponent
     {
 
@@ -87,12 +86,6 @@ namespace ImprovedMinorFactions
                 // throw new System.Exception("double clan activation");
             }
 
-            // no usable ground = don't go live, parties would spawn off the navmesh
-            if (HideoutPlacement.IsUnplaceable(this.Settlement, this.OwnerClan))
-            {
-                IMFDiagnostics.Info($"[Guard] {this.Settlement?.StringId} of {this.OwnerClan?.StringId} not activated: no valid ground for it on this map");
-                return;
-            }
             var notable1 = TryCreatePreacher("#1");
             var notable2 = TryCreatePreacher("#2");
             if (notable1 == null || notable2 == null)
@@ -116,9 +109,10 @@ namespace ImprovedMinorFactions
         // CreateNotable throws on a null template, so make sure there is one.
         private Hero? TryCreatePreacher(string tag)
         {
+            // CreateNotable throws on a broken template from another mod
             try
             {
-                EnsureNotableCulture();
+                FixCultureForNotables();
                 if (PreacherTemplateCount(this.Settlement?.Culture) == 0)
                 {
                     IMFDiagnostics.Info($"[Culture] {this.Settlement?.StringId}: no Preacher templates, skipping notable{tag}");
@@ -147,46 +141,46 @@ namespace ImprovedMinorFactions
         /// If the camp's culture can't make preachers, switches it to the owner's culture, the nearest town's, or any culture that can.
         /// </summary>
         // settlement culture, owner's culture, nearest town with preachers, then any culture with preachers
-        private void EnsureNotableCulture()
+        private void FixCultureForNotables()
         {
-            Settlement? s = this.Settlement;
-            if (s == null || PreacherTemplateCount(s.Culture) > 0)
+            Settlement? settlement = this.Settlement;
+            if (settlement == null || PreacherTemplateCount(settlement.Culture) > 0)
                 return;
 
             CultureObject? pick = PreacherTemplateCount(this.OwnerClan?.Culture) > 0 ? this.OwnerClan!.Culture : null;
             if (pick == null)
             {
                 float best = float.MaxValue;
-                Vec2 here = s.GetPosition2D;
+                Vec2 here = settlement.GetPosition2D;
                 foreach (Settlement other in Settlement.All)
                 {
-                    if (other == null || other == s || !(other.IsTown || other.IsVillage || other.IsCastle))
+                    if (other == null || other == settlement || !(other.IsTown || other.IsVillage || other.IsCastle))
                         continue;
                     if (PreacherTemplateCount(other.Culture) == 0)
                         continue;
-                    float d = here.DistanceSquared(other.GetPosition2D);
-                    if (d < best)
+                    float distance = here.DistanceSquared(other.GetPosition2D);
+                    if (distance < best)
                     {
-                        best = d;
+                        best = distance;
                         pick = other.Culture;
                     }
                 }
             }
             if (pick == null)
             {
-                foreach (CultureObject c in MBObjectManager.Instance.GetObjectTypeList<CultureObject>())
+                foreach (CultureObject culture in MBObjectManager.Instance.GetObjectTypeList<CultureObject>())
                 {
-                    if (PreacherTemplateCount(c) > 0)
+                    if (PreacherTemplateCount(culture) > 0)
                     {
-                        pick = c;
+                        pick = culture;
                         break;
                     }
                 }
             }
             if (pick == null)
                 return;
-            IMFDiagnostics.Verbose($"[Culture] {s.StringId}: culture {s.Culture?.StringId} has no Preacher notable templates, using {pick.StringId}");
-            s.Culture = pick;
+            IMFDiagnostics.Verbose($"[Culture] {settlement.StringId}: culture {settlement.Culture?.StringId} has no Preacher notable templates, using {pick.StringId}");
+            settlement.Culture = pick;
         }
 
         /// <summary>
@@ -220,12 +214,10 @@ namespace ImprovedMinorFactions
         }
 
         /// <summary>
-        /// Activates the camp: places it on the map, picks a scene for the ground, fills the militia and makes it the clan's home.
+        /// Activates the camp: fills the militia and makes it the clan's home.
         /// </summary>
         private void ActivateHideout(bool firstTime = false)
         {
-            HideoutPlacement.PlaceOnActivation(this);
-            this.EnsureTerrainFittingScene();
             this._isActive = true;
             if (Clan.PlayerClan == this.OwnerClan)
             {
@@ -525,40 +517,6 @@ namespace ImprovedMinorFactions
             this.SceneName = sceneName;
         }
 
-        private Vec2 _sceneCheckedAt = new Vec2(float.NaN, float.NaN);
-
-        /// <summary>
-        /// Swaps the camp's scene for one that fits the ground it is on now. Only checks again after the camp moved.
-        /// </summary>
-        internal void EnsureTerrainFittingScene()
-        {
-            try
-            {
-                Settlement? s = this.Settlement;
-                if (s == null)
-                    return;
-                Vec2 here = s.GetPosition2D;
-                if (here.X == _sceneCheckedAt.X && here.Y == _sceneCheckedAt.Y)
-                    return;
-                _sceneCheckedAt = here;
-
-                string resolved = HideoutScenes.Resolve(this, out HideoutTerrain terrain);
-                if (string.IsNullOrEmpty(resolved))
-                    return;
-                if (resolved == this.SceneName)
-                {
-                    IMFDiagnostics.Verbose($"[Scene] {s.StringId} ({this.OwnerClan?.StringId}) stands on {terrain}: scene '{this.SceneName}' fits");
-                    return;
-                }
-                IMFDiagnostics.Verbose($"[Scene] {s.StringId} ({this.OwnerClan?.StringId}) stands on {terrain}: scene '{this.SceneName}' does not fit, using '{resolved}'");
-                this.SceneName = resolved;
-            }
-            catch (Exception e)
-            {
-                IMFDiagnostics.Log("MinorFactionHideout.EnsureTerrainFittingScene failed:", e);
-            }
-        }
-
         public MinorFactionHideout()
         {
             this._isSpotted = false;
@@ -687,30 +645,6 @@ namespace ImprovedMinorFactions
 
         [SaveableField(108)]
         private CampaignTime _activationTime;
-
-        // settlement positions aren't saved, LoadXmlHideoutsPatch puts this back
-        [SaveableField(109)]
-        private bool _hasSavedPosition;
-
-        [SaveableField(110)]
-        private float _savedPosX;
-
-        [SaveableField(111)]
-        private float _savedPosY;
-
-        internal bool HasSavedPosition => _hasSavedPosition;
-
-        internal TaleWorlds.Library.Vec2 SavedPosition => new TaleWorlds.Library.Vec2(_savedPosX, _savedPosY);
-
-        /// <summary>
-        /// Stores the camp's position in the save, the game doesn't save settlement positions.
-        /// </summary>
-        internal void RememberPosition(TaleWorlds.Library.Vec2 position)
-        {
-            _savedPosX = position.X;
-            _savedPosY = position.Y;
-            _hasSavedPosition = true;
-        }
     }
 
     /// <summary>

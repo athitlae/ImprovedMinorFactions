@@ -43,6 +43,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         /// </summary>
         private void ProvisionClanSafe(Clan clan)
         {
+            // equips and trains heroes through game code, items or skills from other mods can be broken
             try
             {
                 if (clan == null || !clan.IsMinorFaction || clan.IsBanditFaction || clan.IsEliminated)
@@ -51,9 +52,9 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
                 foreach (Hero hero in clan.Heroes.ToList())
                     ProvisionHero(hero, clan, horde);
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("MFProvisionBehavior clan " + clan?.StringId + " failed:", e);
+                IMFDiagnostics.Log("MFProvisionBehavior clan " + clan?.StringId + " failed:", ex);
             }
         }
 
@@ -149,6 +150,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
                 mounted = gear[EquipmentIndex.Horse].Item != null;
             }
 
+            // skill id -> level the hero is raised to
             Dictionary<string, int> targets = SkillTargets(clan.Tier, weaponSkills, mounted, horde);
             int raised = 0;
             foreach (SkillObject skill in Skills.All)
@@ -200,7 +202,8 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         {
             int primary = PrimaryTarget(clanTier);
             int secondary = SecondaryTarget(clanTier);
-            var t = new Dictionary<string, int>(StringComparer.Ordinal)
+            // skill id -> level the hero is raised to
+            var skillTargets = new Dictionary<string, int>(StringComparer.Ordinal)
             {
                 ["Leadership"] = primary,
                 ["Steward"] = primary,
@@ -210,15 +213,15 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
             };
             foreach (string id in weaponSkillIds)
                 if (!string.IsNullOrEmpty(id))
-                    t[id] = Math.Max(primary, t.TryGetValue(id, out int existing) ? existing : 0);
+                    skillTargets[id] = Math.Max(primary, skillTargets.TryGetValue(id, out int existing) ? existing : 0);
             if (mounted)
-                t["Riding"] = Math.Max(primary, t.TryGetValue("Riding", out int r) ? r : 0);
+                skillTargets["Riding"] = Math.Max(primary, skillTargets.TryGetValue("Riding", out int riding) ? riding : 0);
             if (horde)
             {
-                t["Leadership"] = Math.Max(t["Leadership"], HordeLeadershipFloor);
-                t["Steward"] = Math.Max(t["Steward"], HordeStewardFloor);
+                skillTargets["Leadership"] = Math.Max(skillTargets["Leadership"], HordeLeadershipFloor);
+                skillTargets["Steward"] = Math.Max(skillTargets["Steward"], HordeStewardFloor);
             }
-            return t;
+            return skillTargets;
         }
 
         public static bool IsHorde(int troops) => troops >= HordeThreshold;
@@ -249,6 +252,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
     /// </summary>
     internal static class HordeHelper
     {
+        // party template id -> true if the template makes horde parties
         private static readonly Dictionary<string, bool> TemplateCache = new Dictionary<string, bool>(StringComparer.Ordinal);
 
         internal static void ClearCache() => TemplateCache.Clear();
@@ -262,6 +266,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
                 return false;
             if (TemplateCache.TryGetValue(clan.StringId, out bool cached))
                 return cached;
+
             int max = 0;
             PartyTemplateObject? template = clan.DefaultPartyTemplate;
             if (template?.Stacks != null)

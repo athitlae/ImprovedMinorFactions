@@ -4,12 +4,14 @@ using System.Linq;
 using Helpers;
 using TaleWorlds.CampaignSystem;
 using TaleWorlds.CampaignSystem.Actions;
+using TaleWorlds.CampaignSystem.CampaignBehaviors;
 using TaleWorlds.CampaignSystem.CharacterDevelopment;
 using TaleWorlds.CampaignSystem.Encounters;
 using TaleWorlds.CampaignSystem.GameMenus;
 using TaleWorlds.CampaignSystem.Party;
 using TaleWorlds.CampaignSystem.Roster;
 using TaleWorlds.CampaignSystem.Settlements;
+using TaleWorlds.CampaignSystem.Settlements.Locations;
 using TaleWorlds.Core;
 using TaleWorlds.Library;
 using TaleWorlds.Localization;
@@ -32,16 +34,17 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         /// </summary>
         private void OnPartyCreated(MobileParty party)
         {
+            // ActivateFirstHideout makes notables and militia through game code, a broken template throws there
             try
             {
                 Clan? clan = party?.ActualClan;
-                if (clan == null || IMFManager.Current == null || !ImprovedMinorFactions.Patches.LoadXmlHideoutsPatch.SpawnGatedClans.Contains(clan.StringId))
+                if (clan == null || IMFManager.Current == null || !LoadXmlHideoutsPatch.SpawnGatedClans.Contains(clan.StringId))
                     return;
-                IMFManager.Current.ActivateFirstHideoutFor(clan);
+                IMFManager.Current.ActivateFirstHideout(clan);
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("OnPartyCreated failed:", e);
+                IMFDiagnostics.Log("OnPartyCreated failed:", ex);
             }
         }
         public override void RegisterEvents()
@@ -187,7 +190,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         }
 
         /// <summary>
-        /// Checks if a camp is friendly to the player: not at war, and either the player's own faction or friendly by Helpers.IsFriendlyCamp.
+        /// Checks if a camp is friendly to the player: not at war, and either the player's own faction or owned by a clan IsPlayerClanOrMaxRelation accepts.
         /// </summary>
         private static bool IsFriendlyToPlayer(Settlement? camp)
         {
@@ -196,8 +199,26 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
             if (camp.MapFaction.IsAtWarWith(Hero.MainHero.MapFaction))
                 return false;
             // good relations alone don't count, those camps can still be attacked
-            return Helpers.IsFriendlyCamp(camp)
+            return IsPlayerClanOrMaxRelation(camp.OwnerClan)
+                || IsPlayerClanOrMaxRelation(Helpers.GetMFHideout(camp)?.OwnerClan)
                 || camp.MapFaction == Hero.MainHero.MapFaction;
+        }
+
+        /// <summary>
+        /// Checks if a clan is the player's own clan, is led by or includes the player, or has the highest relation with the player.
+        /// </summary>
+        private static bool IsPlayerClanOrMaxRelation(Clan? clan)
+        {
+            if (clan == null)
+                return false;
+            const int maxRelation = 100;
+            // Clan.PlayerClan can still be the old clan right at the start, go through MainHero instead.
+            Clan mainHeroClan = Hero.MainHero.Clan;
+            return clan == Clan.PlayerClan
+                || clan == mainHeroClan
+                || clan.Leader == Hero.MainHero
+                || clan.Heroes.Contains(Hero.MainHero)
+                || (mainHeroClan ?? Clan.PlayerClan).GetRelationWithClan(clan) >= maxRelation;
         }
 
         /// <summary>
@@ -229,7 +250,6 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
             {
                 PrepareForBattle();
                 var nomadHideout = Helpers.GetMFHideout(curSettlement)!;
-                nomadHideout.EnsureTerrainFittingScene();
                 string battleScene = HideoutScenes.ResolveNomadVillage(nomadHideout);
                 if (string.IsNullOrEmpty(battleScene))
                     battleScene = nomadHideout.SceneName;
@@ -290,20 +310,13 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         {
             args.optionLeaveType = Options.LeaveType.Submenu;
             args.Tooltip = new TextObject("{=1PM860Jco}Taking hostile action will start a war between you and this Clan or whoever hired them.");
-            try
-            {
-                Settlement camp = CurrentCamp()!;
-                bool friendly = IsFriendlyToPlayer(camp);
-                return Clan.PlayerClan != camp.OwnerClan
-                    && !camp.MapFaction.IsAtWarWith(Hero.MainHero.MapFaction)
-                    && !friendly
-                    && camp.IsActive;
-            }
-            catch (Exception e)
-            {
-                IMFDiagnostics.Log("menu_hostile_action_on_condition failed, option hidden:", e);
+            Settlement? camp = CurrentCamp();
+            if (camp == null)
                 return false;
-            }
+            return Clan.PlayerClan != camp.OwnerClan
+                && !camp.MapFaction.IsAtWarWith(Hero.MainHero.MapFaction)
+                && !IsFriendlyToPlayer(camp)
+                && camp.IsActive;
         }
 
         public void menu_hostile_action_on_consequence(MenuCallbackArgs args)
@@ -322,7 +335,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
 
         private void menu_walk_around_on_consequence(MenuCallbackArgs args)
         {
-            TaleWorlds.CampaignSystem.Settlements.Locations.Location? location = TaleWorlds.CampaignSystem.Settlements.Locations.LocationComplex.Current?.GetLocationWithId("mf_hideout_center");
+            Location? location = LocationComplex.Current?.GetLocationWithId("mf_hideout_center");
             if (location != null && PlayerEncounter.LocationEncounter != null)
             {
                 PlayerEncounter.LocationEncounter.CreateAndOpenMissionController(location, null, null, null);
@@ -625,7 +638,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
                 if (militiaParty != null)
                 {
                     int count = Math.Max(5, (int)settlement.Militia);
-                    foreach ((CharacterObject troop, int part) in Helpers.SplitEntryTroops(mfh.OwnerClan, count))
+                    foreach ((CharacterObject troop, int part) in Helpers.SplitAmongLowestTierTroops(mfh.OwnerClan, count))
                         militiaParty.MemberRoster.AddToCounts(troop, part, false, 0, 0, false);
                 }
                 settlement.Militia = IMFModels.NumMilitiaPostRaid(mfh.OwnerClan);
@@ -669,7 +682,6 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
             PrepareForBattle();
 
             var mfHideout = Helpers.GetMFHideout(Settlement.CurrentSettlement);
-            mfHideout!.EnsureTerrainFittingScene();
             CampaignMission.OpenHideoutBattleMission(mfHideout!.SceneName, playerTroops.ToFlattenedRoster(), false);
         }
 
@@ -738,13 +750,14 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         /// </summary>
         private static void ActivateAllSafely()
         {
+            // activating camps makes notables and militia through game code, a broken template throws there
             try
             {
                 IMFManager.Current!.ActivateAllFactionHideouts();
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("ActivateAllFactionHideouts failed, continuing without full activation:", e);
+                IMFDiagnostics.Log("ActivateAllFactionHideouts failed, continuing without full activation:", ex);
             }
         }
 
@@ -783,10 +796,10 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         /// </summary>
         public void OnAfterSessionLaunched(CampaignGameStarter starter)
         {
-            _refillVolunteersOurselves = Campaign.Current.GetCampaignBehavior<TaleWorlds.CampaignSystem.CampaignBehaviors.RecruitmentCampaignBehavior>() == null;
+            _refillVolunteersOurselves = Campaign.Current.GetCampaignBehavior<RecruitmentCampaignBehavior>() == null;
             if (_refillVolunteersOurselves)
                 IMFDiagnostics.Info("no vanilla recruitment behavior in this campaign, camps refill their own volunteers");
-            EnsureClanHeroesAligned();
+            AlignAllMFHeroesWithClan();
         }
 
         private void OnHeroCreated(Hero hero, bool isBornNaturally)
@@ -798,7 +811,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         /// <summary>
         /// Runs AlignWithClan for every hero of every minor faction except the player's.
         /// </summary>
-        private static void EnsureClanHeroesAligned()
+        private static void AlignAllMFHeroesWithClan()
         {
             foreach (Clan clan in Clan.All)
             {
@@ -815,6 +828,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         /// </summary>
         internal static void AlignWithClan(Hero hero)
         {
+            // AlignWithClan runs game code on heroes other mods may have changed
             try
             {
                 Clan? clan = hero?.Clan;
@@ -834,9 +848,9 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
                     return;
                 hero.SetName(new TextObject("{=!}" + first + suffix, null), new TextObject("{=!}" + first, null));
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Log("AlignWithClan failed for hero " + hero?.Name?.ToString() + ":", e);
+                IMFDiagnostics.Log("AlignWithClan failed for hero " + hero?.Name?.ToString() + ":", ex);
             }
         }
     }

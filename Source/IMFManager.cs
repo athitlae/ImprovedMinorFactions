@@ -118,7 +118,6 @@ namespace ImprovedMinorFactions
                     // TODO: store ownerless hideouts somewhere
                     var mfClan = ownerClan!;
                     CreateMFDataIfNone(mfClan);
-                    HideoutPlacement.RegisterAnchor(settlement, mfClan.HomeSettlement);
                     _mfData[mfClan].AddMFHideout(settlement);
                 }
             }
@@ -378,12 +377,12 @@ namespace ImprovedMinorFactions
         /// <summary>
         /// Activates a random usable camp for a clan that has none active yet, used when its first party appears.
         /// </summary>
-        public void ActivateFirstHideoutFor(Clan clan)
+        public void ActivateFirstHideout(Clan clan)
         {
             if (!_mfData.TryGetValue(clan, out MFData? data) || data == null || NumActiveOrScheduledHideouts(clan) > 0)
                 return;
             var usable = Enumerable.Range(0, data.Hideouts.Count)
-                .Where(k => !data.Hideouts[k].IsActiveOrScheduled && !HideoutPlacement.IsUnplaceable(data.Hideouts[k].Settlement, data.Hideouts[k].OwnerClan))
+                .Where(k => !data.Hideouts[k].IsActiveOrScheduled)
                 .ToList();
             if (usable.Count == 0)
                 return;
@@ -407,7 +406,7 @@ namespace ImprovedMinorFactions
                 int NumExistingActiveOrScheduled = NumActiveOrScheduledHideouts(mfClan);
                 if (mfData == null)
                     continue;
-                if (Patches.LoadXmlHideoutsPatch.SpawnGatedClans.Contains(mfClan.StringId) && mfClan != Clan.PlayerClan)
+                if (LoadXmlHideoutsPatch.SpawnGatedClans.Contains(mfClan.StringId) && mfClan != Clan.PlayerClan)
                 {
                     continue;
                 }
@@ -442,17 +441,11 @@ namespace ImprovedMinorFactions
                 // activate new hideouts if needed
                 for (int i = NumExistingActiveOrScheduled; i < NumExpectedActiveOrScheduled; i++)
                 {
-                    // only free hideouts with usable ground
                     var freeIndexes = Enumerable.Range(0, hideouts.Count).Where(k => !hideouts[k].IsActiveOrScheduled).ToList();
-                    var usableIndexes = freeIndexes
-                        .Where(k => !HideoutPlacement.IsUnplaceable(hideouts[k].Settlement, hideouts[k].OwnerClan)).ToList();
-                    if (usableIndexes.Count == 0)
-                    {
-                        IMFDiagnostics.Info($"[Guard] {mfClan.StringId}: no valid ground for any of {freeIndexes.Count} free hideouts, not activating");
+                    if (freeIndexes.Count == 0)
                         break;
-                    }
-                    int homeIndex = usableIndexes.FindIndex(k => hideouts[k].Settlement != null && hideouts[k].Settlement == mfClan.InitialHomeSettlement);
-                    int activateIndex = homeIndex >= 0 ? usableIndexes[homeIndex] : usableIndexes[MBRandom.RandomInt(usableIndexes.Count)];
+                    int homeIndex = freeIndexes.FindIndex(k => hideouts[k].Settlement != null && hideouts[k].Settlement == mfClan.InitialHomeSettlement);
+                    int activateIndex = homeIndex >= 0 ? freeIndexes[homeIndex] : freeIndexes[MBRandom.RandomInt(freeIndexes.Count)];
                     hideouts[activateIndex].ActivateHideoutFirstTime();
                 }
             }
@@ -488,7 +481,7 @@ namespace ImprovedMinorFactions
             {
                 var owned = _mfData[mfClan].Hideouts;
                 nextIndex = PickNextHideout(owned.Count, owned.IndexOf(oldHideout),
-                    owned.Select(h => h == oldHideout || h.IsActiveOrScheduled || HideoutPlacement.IsUnplaceable(h.Settlement, h.OwnerClan)).ToList(),
+                    owned.Select(h => h == oldHideout || h.IsActiveOrScheduled).ToList(),
                     MBRandom.RandomInt);
             }
             catch (KeyNotFoundException ex)

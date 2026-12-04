@@ -16,9 +16,6 @@ namespace ImprovedMinorFactions
     {
         public string OwnerId { get; set; } = "";
         public string? CultureRef { get; set; }       // "Culture.x" of the owner clan, null if we don't know
-        public bool HasPosition { get; set; }         // IMF moved this hideout and remembered the spot
-        public double X { get; set; }
-        public double Y { get; set; }
     }
 
     /// <summary>
@@ -40,34 +37,36 @@ namespace ImprovedMinorFactions
         {
             public XmlElement Row = null!;
             public string Id = "";
-            public Vec2 Pos;
+            public Vec2 Position;
             public string Scene = "";
+            public string BanditCulture = "";   // the row's "Culture.x", donors are capped per bandit culture
         }
 
         /// <summary>
         /// A donor row picked for a clan, with the culture the camp will get.
         /// </summary>
-        private sealed class Planned
+        private sealed class CampAssignment
         {
-            public Donor D = null!;
-            public ClanInfo C = null!;
+            public Donor Donor = null!;
+            public ClanInfo Clan = null!;
             public string Culture = "";
         }
 
         /// <summary>
         /// Plans and converts camps for every minor faction that doesn't have one in the document yet.
-        /// Each clan takes the bandit hideouts nearest its home, at most MaxDonorFraction of them in total so bandits keep some.
-        /// When there aren't enough, every clan gets one camp before anyone gets a second. Camp rows for missing or disabled clans are removed.
+        /// Each clan takes the bandit hideouts nearest its home. Of each bandit culture's hideouts at most MaxDonorFraction
+        /// can become camps, so every bandit culture keeps most of its hideouts (they set how many bandit parties spawn).
+        /// When there aren't enough, the cap goes up to MaxFairDonorFraction and every clan gets one camp before anyone gets a second. Camp rows for missing or disabled clans are removed.
         /// </summary>
         /// <param name="doc">the settlements document, changed in place</param>
-        /// <param name="registry">clans, cultures and mf_data counts read earlier in the load</param>
+        /// <param name="registry">clans and cultures read earlier in the load</param>
         /// <param name="options">settings from imf_hideouts.xml</param>
         /// <param name="resolveClan">extra lookup for clans the registry doesn't have, e.g. ones another mod adds later</param>
         /// <param name="context">tells which of our shipped rows belong to a base map that isn't loaded</param>
         /// <param name="config">per-faction settings from mf_data.xml</param>
-        /// <returns>counts and log lines for IMF.log</returns>
+        /// <returns>counts for the summary line in IMF.log</returns>
         public static GeneratorReport Apply(XmlDocument doc, ClanRegistry registry, GeneratorOptions options, Func<string, bool>? resolveClan = null,
-            GeneratorContext? context = null, ConfigView? config = null)
+            GeneratorContext? context = null, IMFConfig? config = null)
         {
             var report = new GeneratorReport();
             XmlElement? root = doc.DocumentElement;
@@ -89,36 +88,38 @@ namespace ImprovedMinorFactions
             }
 
             List<XmlElement> rows = root.ChildNodes.OfType<XmlElement>().Where(e => e.Name == "Settlement").ToList();
+            // settlement id -> its map position
             var coords = new Dictionary<string, Vec2>(StringComparer.Ordinal);
-            foreach (XmlElement r in rows)
-                if (TryPos(r, out Vec2 p))
-                    coords[r.GetAttribute("id")] = p;
+            foreach (XmlElement row in rows)
+                if (TryReadPosition(row, out Vec2 position))
+                    coords[row.GetAttribute("id")] = position;
 
             var toRemove = new List<XmlElement>();
+            // clan ids that already have a camp row in the document
             var covered = new HashSet<string>(StringComparer.Ordinal);
-            foreach (XmlElement r in rows)
+            foreach (XmlElement row in rows)
             {
-                if (!HasMfComponent(r))
+                if (!HasMfComponent(row))
                     continue;
-                string owner = ClanRegistry.StripPrefix(r.GetAttribute("owner"), "Faction.");
+                string owner = ClanRegistry.StripPrefix(row.GetAttribute("owner"), "Faction.");
                 if (options.Force)
                 {
-                    toRemove.Add(r);
+                    toRemove.Add(row);
                     report.ForcedRemoved++;
                     continue;
                 }
-                if (context != null && context.IsForeign(r.GetAttribute("id")))
+                if (context != null && context.IsForeign(row.GetAttribute("id")))
                 {
-                    toRemove.Add(r);
+                    toRemove.Add(row);
                     report.ForeignDropped++;
-                    report.Lines.Add($"foreign {r.GetAttribute("id")} (shipped for the base map, which is not loaded) dropped");
+                    IMFDiagnostics.Verbose($"[Hideouts] foreign {row.GetAttribute("id")} (shipped for the base map, which is not loaded) dropped");
                     continue;
                 }
                 if (config != null && owner.Length > 0 && owner != UnassignedOwner && !config.IsEnabled(owner))
                 {
-                    toRemove.Add(r);
+                    toRemove.Add(row);
                     report.DisabledDropped++;
-                    report.Lines.Add($"disabled {r.GetAttribute("id")} (faction {owner} is switched off in mf_data.xml) dropped");
+                    IMFDiagnostics.Verbose($"[Hideouts] disabled {row.GetAttribute("id")} (faction {owner} is switched off in mf_data.xml) dropped");
                     continue;
                 }
                 if (owner == UnassignedOwner)
@@ -126,29 +127,30 @@ namespace ImprovedMinorFactions
                 bool known = registry.Contains(owner) || (resolveClan != null && resolveClan(owner));
                 if (!known)
                 {
-                    toRemove.Add(r);
+                    toRemove.Add(row);
                     report.OrphansDropped++;
-                    report.Lines.Add($"orphan {r.GetAttribute("id")} owner={owner} dropped");
+                    IMFDiagnostics.Verbose($"[Hideouts] orphan {row.GetAttribute("id")} owner={owner} dropped");
                     continue;
                 }
                 covered.Add(owner);
             }
 
+            // settlement ids that are some clan's home, those rows are never taken as donors
             var homes = new HashSet<string>(
                 registry.All.Where(c => !string.IsNullOrEmpty(c.HomeId)).Select(c => c.HomeId!),
                 StringComparer.Ordinal);
             var donors = new List<Donor>();
-            foreach (XmlElement r in rows)
+            foreach (XmlElement row in rows)
             {
-                string id = r.GetAttribute("id");
+                string id = row.GetAttribute("id");
                 if (id.Length == 0 || homes.Contains(id) || !coords.TryGetValue(id, out Vec2 pos))
                     continue;
-                if (!HasComponent(r, "Hideout"))
+                if (!HasComponent(row, "Hideout"))
                     continue;
-                string scene = FirstScene(r);
+                string scene = GetFirstScene(row);
                 if (scene.Length == 0)
                     continue;
-                donors.Add(new Donor { Row = r, Id = id, Pos = pos, Scene = scene });
+                donors.Add(new Donor { Row = row, Id = id, Position = pos, Scene = scene, BanditCulture = row.GetAttribute("culture") });
             }
             report.Donors = donors.Count;
 
@@ -156,140 +158,142 @@ namespace ImprovedMinorFactions
                 .Where(c => c.IsMinor && !c.IsBandit && !c.IsPlayer && c.Culture.Length > 0 && (config == null || config.IsEnabled(c.Id)))
                 .OrderBy(c => c.Id, StringComparer.Ordinal)
                 .ToList();
-            List<ClanInfo> todo = eligible.Where(c => !covered.Contains(c.Id)).ToList();
+            List<ClanInfo> clansToPlan = eligible.Where(c => !covered.Contains(c.Id)).ToList();
             report.Clans = eligible.Count;
-            report.Covered = eligible.Count - todo.Count;
+            report.Covered = eligible.Count - clansToPlan.Count;
 
             Vec2 centroid = donors.Count == 0
                 ? Vec2.Zero
-                : new Vec2(donors.Average(d => d.Pos.X), donors.Average(d => d.Pos.Y));
-            int maxConsume = (int)Math.Floor(options.MaxDonorFraction * donors.Count);
-
-            Vec2 AnchorOf(ClanInfo clan, bool log)
+                : new Vec2(donors.Average(d => d.Position.X), donors.Average(d => d.Position.Y));
+            Vec2 GetAnchor(ClanInfo clan, bool log)
             {
                 if (clan.HomeId != null && coords.TryGetValue(clan.HomeId, out Vec2 home))
                     return home;
                 if (log)
-                    report.Lines.Add($"clan {clan.Id}: home '{clan.HomeId ?? "?"}' not in document, anchored at donor centroid");
+                    IMFDiagnostics.Verbose($"[Hideouts] clan {clan.Id}: home '{clan.HomeId ?? "?"}' not in document, anchored at donor centroid");
                 return centroid;
             }
 
-            int RawNeedOf(ClanInfo clan)
+            int GetCampCount(ClanInfo clan)
             {
                 int? configured = config?.HideoutCount(clan.Id);
                 if (configured.HasValue)
                     return configured.Value;
-                int active = config?.NumActiveHideouts(clan.Id) ?? registry.ActiveHideoutsFor(clan.Id) ?? 1;
+                int active = config?.NumActiveHideouts(clan.Id) ?? 1;
                 return Math.Max(options.PerClan ?? (1 + active), 1);
             }
 
+            // clan id -> its own home row, when that row is a bandit hideout
             var ownBase = new Dictionary<string, Donor>(StringComparer.Ordinal);
+            // home settlement ids already given to a clan
             var claimedHomes = new HashSet<string>(StringComparer.Ordinal);
-            foreach (ClanInfo clan in todo)
+            foreach (ClanInfo clan in clansToPlan)
             {
-                if (clan.HomeId == null || RawNeedOf(clan) == 0 || claimedHomes.Contains(clan.HomeId))
+                if (clan.HomeId == null || GetCampCount(clan) == 0 || claimedHomes.Contains(clan.HomeId))
                     continue;
                 XmlElement? homeRow = rows.FirstOrDefault(r => r.GetAttribute("id") == clan.HomeId);
                 if (homeRow == null || !HasComponent(homeRow, "Hideout") || HasMfComponent(homeRow) || !coords.TryGetValue(clan.HomeId, out Vec2 homePos))
                     continue;
-                string homeScene = FirstScene(homeRow);
+                string homeScene = GetFirstScene(homeRow);
                 if (homeScene.Length == 0)
                     continue;
                 claimedHomes.Add(clan.HomeId);
-                ownBase[clan.Id] = new Donor { Row = homeRow, Id = clan.HomeId, Pos = homePos, Scene = homeScene };
+                ownBase[clan.Id] = new Donor { Row = homeRow, Id = clan.HomeId, Position = homePos, Scene = homeScene };
             }
 
-            int NeedOf(ClanInfo clan) => Math.Max(RawNeedOf(clan) - (ownBase.ContainsKey(clan.Id) ? 1 : 0), 0);
+            int GetCampsToPlan(ClanInfo clan) => Math.Max(GetCampCount(clan) - (ownBase.ContainsKey(clan.Id) ? 1 : 0), 0);
 
-            List<Planned> PlanInOrder(bool log)
+            List<Vec2> anchors = clansToPlan.Where(c => GetCampsToPlan(c) > 0).Select(c => GetAnchor(c, false)).ToList();
+
+            List<CampAssignment> PlanNearestFirst(List<Donor> pool, bool log)
             {
-                var free = new List<Donor>(donors);
-                var planned = new List<Planned>();
-                foreach (ClanInfo clan in todo)
+                var free = new List<Donor>(pool);
+                var planned = new List<CampAssignment>();
+                foreach (ClanInfo clan in clansToPlan)
                 {
-                    Vec2 anchor = AnchorOf(clan, log);
-                    int need = NeedOf(clan);
-                    int got = 0;
-                    while (got < need && planned.Count < maxConsume && free.Count > 0)
+                    Vec2 anchor = GetAnchor(clan, log);
+                    int campsNeeded = GetCampsToPlan(clan);
+                    int campsPlanned = 0;
+                    while (campsPlanned < campsNeeded && free.Count > 0)
                     {
-                        Donor d = Nearest(free, anchor);
-                        free.Remove(d);
-                        planned.Add(new Planned { D = d, C = clan, Culture = CultureFor(clan, d, registry.IsBanditCulture, rows, coords) });
-                        got++;
+                        Donor donor = FindNearestDonor(free, anchor);
+                        free.Remove(donor);
+                        planned.Add(new CampAssignment { Donor = donor, Clan = clan, Culture = PickCampCulture(clan, donor, registry.IsBanditCulture, rows, coords) });
+                        campsPlanned++;
                     }
                 }
                 return planned;
             }
 
-            // one hideout each before anyone gets a second, even past the donor cap (max 80%)
-            List<Planned> PlanFairly()
+            // one hideout each before anyone gets a second
+            List<CampAssignment> PlanFairly(List<Donor> pool)
             {
-                var free = new List<Donor>(donors);
-                var planned = new List<Planned>();
-                int wanting = todo.Count(c => NeedOf(c) > 0);
-                int firstRoundCap = Math.Max(maxConsume, Math.Min(wanting, (int)Math.Floor(0.8 * donors.Count)));
-                foreach (ClanInfo clan in todo)
+                var free = new List<Donor>(pool);
+                var planned = new List<CampAssignment>();
+                foreach (ClanInfo clan in clansToPlan)
                 {
-                    if (NeedOf(clan) == 0)
+                    if (GetCampsToPlan(clan) == 0)
                         continue;
-                    if (planned.Count >= firstRoundCap || free.Count == 0)
+                    if (free.Count == 0)
                         break;
-                    Donor d = Nearest(free, AnchorOf(clan, false));
-                    free.Remove(d);
-                    planned.Add(new Planned { D = d, C = clan, Culture = CultureFor(clan, d, registry.IsBanditCulture, rows, coords) });
+                    Donor donor = FindNearestDonor(free, GetAnchor(clan, false));
+                    free.Remove(donor);
+                    planned.Add(new CampAssignment { Donor = donor, Clan = clan, Culture = PickCampCulture(clan, donor, registry.IsBanditCulture, rows, coords) });
                 }
-                foreach (ClanInfo clan in todo)
+                foreach (ClanInfo clan in clansToPlan)
                 {
-                    int have = planned.Count(p => p.C == clan);
-                    if (have == 0)
+                    int campsPlanned = planned.Count(p => p.Clan == clan);
+                    if (campsPlanned == 0)
                         continue;
-                    int need = NeedOf(clan);
-                    Vec2 anchor = AnchorOf(clan, false);
-                    while (have < need && planned.Count < maxConsume && free.Count > 0)
+                    int campsNeeded = GetCampsToPlan(clan);
+                    Vec2 anchor = GetAnchor(clan, false);
+                    while (campsPlanned < campsNeeded && free.Count > 0)
                     {
-                        Donor d = Nearest(free, anchor);
-                        free.Remove(d);
-                        planned.Add(new Planned { D = d, C = clan, Culture = CultureFor(clan, d, registry.IsBanditCulture, rows, coords) });
-                        have++;
+                        Donor donor = FindNearestDonor(free, anchor);
+                        free.Remove(donor);
+                        planned.Add(new CampAssignment { Donor = donor, Clan = clan, Culture = PickCampCulture(clan, donor, registry.IsBanditCulture, rows, coords) });
+                        campsPlanned++;
                     }
                 }
                 return planned;
             }
 
-            List<Planned> plan = PlanInOrder(true);
-            if (todo.Any(c => NeedOf(c) > 0 && plan.All(p => p.C != c)) && donors.Count > 0)
+            List<Donor> pool = GetDonorPool(donors, anchors, options.MaxDonorFraction, true);
+            report.Pool = pool.Count;
+            List<CampAssignment> plan = PlanNearestFirst(pool, true);
+            if (clansToPlan.Any(c => GetCampsToPlan(c) > 0 && plan.All(p => p.Clan != c)) && donors.Count > 0)
             {
-                List<Planned> fair = PlanFairly();
-                if (fair.Select(p => p.C).Distinct().Count() > plan.Select(p => p.C).Distinct().Count())
+                List<CampAssignment> fairPlan = PlanFairly(GetDonorPool(donors, anchors, options.MaxFairDonorFraction, false));
+                if (fairPlan.Select(p => p.Clan).Distinct().Count() > plan.Select(p => p.Clan).Distinct().Count())
                 {
-                    plan = fair;
-                    report.Lines.Add("scarce donors: every clan gets one hideout before any gets a spare");
+                    plan = fairPlan;
+                    IMFDiagnostics.Verbose("[Hideouts] scarce donors: every clan gets one hideout before any gets a spare");
                 }
             }
 
-            foreach (ClanInfo clan in todo)
-                if (ownBase.TryGetValue(clan.Id, out Donor? own))
+            foreach (ClanInfo clan in clansToPlan)
+                if (ownBase.TryGetValue(clan.Id, out Donor? homeDonor))
                 {
-                    plan.Add(new Planned { D = own, C = clan, Culture = CultureFor(clan, own, registry.IsBanditCulture, rows, coords) });
-                    report.Lines.Add($"{own.Id} is {clan.Id}'s own home and a hideout row: it becomes the clan's first hideout");
+                    plan.Add(new CampAssignment { Donor = homeDonor, Clan = clan, Culture = PickCampCulture(clan, homeDonor, registry.IsBanditCulture, rows, coords) });
+                    IMFDiagnostics.Verbose($"[Hideouts] {homeDonor.Id} is {clan.Id}'s own home and a hideout row: it becomes the clan's first hideout");
                 }
 
-            foreach (Planned p in plan)
+            foreach (CampAssignment assignment in plan)
             {
-                Vec2 anchor = AnchorOf(p.C, false);
-                report.Lines.Add(string.Format(CultureInfo.InvariantCulture,
-                    "{0} -> {1} scene={2} dist={3:F1}", p.D.Id, p.C.Id, p.D.Scene, Dist(anchor, p.D.Pos)));
-                if (p.Culture != p.C.Culture)
-                    report.Lines.Add($"{p.D.Id}: {p.C.Culture} is a bandit culture, hideout culture set to {p.Culture}");
+                Vec2 anchor = GetAnchor(assignment.Clan, false);
+                IMFDiagnostics.Verbose(string.Format(CultureInfo.InvariantCulture,
+                    "[Hideouts] {0} -> {1} scene={2} dist={3:F1}", assignment.Donor.Id, assignment.Clan.Id, assignment.Donor.Scene, anchor.Distance(assignment.Donor.Position)));
+                if (assignment.Culture != assignment.Clan.Culture)
+                    IMFDiagnostics.Verbose($"[Hideouts] {assignment.Donor.Id}: {assignment.Clan.Culture} is a bandit culture, hideout culture set to {assignment.Culture}");
             }
-            foreach (ClanInfo clan in todo)
-                if (plan.Count(p => p.C == clan) < RawNeedOf(clan))
+            foreach (ClanInfo clan in clansToPlan)
+                if (plan.Count(p => p.Clan == clan) < GetCampCount(clan))
                     report.Short.Add(clan.Id);
 
-            foreach (XmlElement r in toRemove)
-                root.RemoveChild(r);
-            foreach (Planned p in plan)
-                ConvertRow(doc, p.D, p.C.Id, p.Culture, ownBase.TryGetValue(p.C.Id, out Donor? ownDonor) && ownDonor == p.D);
+            foreach (XmlElement row in toRemove)
+                root.RemoveChild(row);
+            foreach (CampAssignment assignment in plan)
+                ConvertRow(doc, assignment.Donor, assignment.Clan.Id, assignment.Culture, ownBase.TryGetValue(assignment.Clan.Id, out Donor? ownDonor) && ownDonor == assignment.Donor);
             report.Converted = plan.Count;
             if (config != null)
                 report.ScenesSet += ApplyConfigScenes(doc, config);
@@ -300,7 +304,7 @@ namespace ImprovedMinorFactions
         /// Picks the camp's culture. An active camp with a bandit culture crashes, so bandit-culture clans get
         /// the culture of their home, or of the nearest town to the camp.
         /// </summary>
-        private static string CultureFor(ClanInfo clan, Donor donor, Func<string, bool> isBanditCulture,
+        private static string PickCampCulture(ClanInfo clan, Donor donor, Func<string, bool> isBanditCulture,
             List<XmlElement> rows, Dictionary<string, Vec2> coords)
         {
             if (!isBanditCulture(clan.Culture))
@@ -313,27 +317,27 @@ namespace ImprovedMinorFactions
                     return home.GetAttribute("culture");
             }
 
-            return NearestRegularCulture(donor.Pos, isBanditCulture, rows, coords, clan.Culture);
+            return GetNearestRegularCulture(donor.Position, isBanditCulture, rows, coords, clan.Culture);
         }
 
         /// <summary>
         /// Gets the culture of the closest non-bandit settlement to a point.
         /// </summary>
         /// <param name="fallback">returned when there is no such settlement</param>
-        private static string NearestRegularCulture(Vec2 at, Func<string, bool> isBanditCulture,
+        private static string GetNearestRegularCulture(Vec2 point, Func<string, bool> isBanditCulture,
             List<XmlElement> rows, Dictionary<string, Vec2> coords, string fallback)
         {
             XmlElement? nearest = null;
-            double nearestD = double.MaxValue;
-            foreach (XmlElement r in rows)
+            double nearestDistance = double.MaxValue;
+            foreach (XmlElement row in rows)
             {
-                if (!IsRegularCultureRow(r, isBanditCulture) || !coords.TryGetValue(r.GetAttribute("id"), out Vec2 p))
+                if (!IsRegularCultureRow(row, isBanditCulture) || !coords.TryGetValue(row.GetAttribute("id"), out Vec2 position))
                     continue;
-                double d = Dist2(at, p);
-                if (d < nearestD)
+                double distance = point.DistanceSquared(position);
+                if (distance < nearestDistance)
                 {
-                    nearest = r;
-                    nearestD = d;
+                    nearest = row;
+                    nearestDistance = distance;
                 }
             }
             return nearest != null ? nearest.GetAttribute("culture") : fallback;
@@ -353,11 +357,11 @@ namespace ImprovedMinorFactions
         /// MinorFactionHideout, keeps its icon and scene, and gives it the camp location complex.
         /// </summary>
         /// <param name="keepName">keep the map's name for the row, used when the row is the clan's own home</param>
-        private static void ConvertRow(XmlDocument doc, Donor d, string clanId, string culture, bool keepName = false)
+        private static void ConvertRow(XmlDocument doc, Donor donor, string clanId, string culture, bool keepName = false)
         {
-            XmlElement row = d.Row;
-            XmlElement old = row["Components"]!.ChildNodes.OfType<XmlElement>().First(c => c.Name == "Hideout");
-            XmlElement? srcLoc = row["Locations"]?.ChildNodes.OfType<XmlElement>()
+            XmlElement row = donor.Row;
+            XmlElement hideoutComponent = row["Components"]!.ChildNodes.OfType<XmlElement>().First(c => c.Name == "Hideout");
+            XmlElement? sourceLocation = row["Locations"]?.ChildNodes.OfType<XmlElement>()
                 .FirstOrDefault(l => l.Name == "Location" && l.GetAttribute("scene_name").Length > 0);
 
             row.SetAttribute("owner", "Faction." + clanId);
@@ -367,36 +371,36 @@ namespace ImprovedMinorFactions
             row.RemoveAttribute("type");
             row.SetAttribute("imf_generated", "1");
 
-            XmlElement mfh = doc.CreateElement("MinorFactionHideout");
-            mfh.SetAttribute("id", d.Id);
-            mfh.SetAttribute("map_icon", Attr(old, "map_icon", "bandit_hideout_c"));
-            mfh.SetAttribute("scene_name", d.Scene);
-            mfh.SetAttribute("background_crop_position", Attr(old, "background_crop_position", "0.0"));
-            mfh.SetAttribute("background_mesh", Attr(old, "background_mesh", "empire_twn_scene_bg"));
-            mfh.SetAttribute("wait_mesh", Attr(old, "wait_mesh", ""));
-            mfh.SetAttribute("gate_rotation", Attr(old, "gate_rotation", "0.0"));
-            old.ParentNode!.ReplaceChild(mfh, old);
+            XmlElement mfComponent = doc.CreateElement("MinorFactionHideout");
+            mfComponent.SetAttribute("id", donor.Id);
+            mfComponent.SetAttribute("map_icon", ReadAttribute(hideoutComponent, "map_icon", "bandit_hideout_c"));
+            mfComponent.SetAttribute("scene_name", donor.Scene);
+            mfComponent.SetAttribute("background_crop_position", ReadAttribute(hideoutComponent, "background_crop_position", "0.0"));
+            mfComponent.SetAttribute("background_mesh", ReadAttribute(hideoutComponent, "background_mesh", "empire_twn_scene_bg"));
+            mfComponent.SetAttribute("wait_mesh", ReadAttribute(hideoutComponent, "wait_mesh", ""));
+            mfComponent.SetAttribute("gate_rotation", ReadAttribute(hideoutComponent, "gate_rotation", "0.0"));
+            hideoutComponent.ParentNode!.ReplaceChild(mfComponent, hideoutComponent);
 
-            XmlElement? locs = row["Locations"];
-            if (locs == null)
+            XmlElement? locations = row["Locations"];
+            if (locations == null)
             {
-                locs = doc.CreateElement("Locations");
-                row.AppendChild(locs);
+                locations = doc.CreateElement("Locations");
+                row.AppendChild(locations);
             }
-            while (locs.FirstChild != null)
-                locs.RemoveChild(locs.FirstChild);
-            locs.SetAttribute("complex_template", MfComplexTemplate);
+            while (locations.FirstChild != null)
+                locations.RemoveChild(locations.FirstChild);
+            locations.SetAttribute("complex_template", MfComplexTemplate);
 
             XmlElement center = doc.CreateElement("Location");
             center.SetAttribute("id", MfCenterId);
-            center.SetAttribute("scene_name", d.Scene);
+            center.SetAttribute("scene_name", donor.Scene);
             for (int i = 1; i <= 3; i++)
             {
                 string key = "scene_name_" + i;
-                if (srcLoc != null && srcLoc.HasAttribute(key))
-                    center.SetAttribute(key, srcLoc.GetAttribute(key));
+                if (sourceLocation != null && sourceLocation.HasAttribute(key))
+                    center.SetAttribute(key, sourceLocation.GetAttribute(key));
             }
-            locs.AppendChild(center);
+            locations.AppendChild(center);
         }
 
         /// <summary>
@@ -404,14 +408,14 @@ namespace ImprovedMinorFactions
         /// </summary>
         private static bool HasMfComponent(XmlElement settlement)
         {
-            XmlElement? comps = settlement["Components"];
-            if (comps == null)
+            XmlElement? components = settlement["Components"];
+            if (components == null)
                 return false;
-            foreach (XmlElement c in comps.ChildNodes.OfType<XmlElement>())
+            foreach (XmlElement component in components.ChildNodes.OfType<XmlElement>())
             {
-                if (c.Name == "MinorFactionHideout")
+                if (component.Name == "MinorFactionHideout")
                     return true;
-                if (c.Name == "CustomSettlementComponent" && c.GetAttribute("component_name") == "MinorFactionHideout")
+                if (component.Name == "CustomSettlementComponent" && component.GetAttribute("component_name") == "MinorFactionHideout")
                     return true;
             }
             return false;
@@ -419,70 +423,91 @@ namespace ImprovedMinorFactions
 
         private static bool HasComponent(XmlElement settlement, string name)
         {
-            XmlElement? comps = settlement["Components"];
-            return comps != null && comps.ChildNodes.OfType<XmlElement>().Any(c => c.Name == name);
+            XmlElement? components = settlement["Components"];
+            return components != null && components.ChildNodes.OfType<XmlElement>().Any(c => c.Name == name);
         }
 
         /// <summary>
         /// Gets the first scene a settlement row lists, from its locations or its hideout component.
         /// </summary>
         /// <returns>the scene name, or an empty string</returns>
-        private static string FirstScene(XmlElement settlement)
+        private static string GetFirstScene(XmlElement settlement)
         {
-            XmlElement? locs = settlement["Locations"];
-            if (locs != null)
+            XmlElement? locations = settlement["Locations"];
+            if (locations != null)
             {
-                foreach (XmlElement l in locs.ChildNodes.OfType<XmlElement>())
+                foreach (XmlElement location in locations.ChildNodes.OfType<XmlElement>())
                 {
-                    if (l.Name == "Location" && l.GetAttribute("scene_name").Length > 0)
-                        return l.GetAttribute("scene_name");
+                    if (location.Name == "Location" && location.GetAttribute("scene_name").Length > 0)
+                        return location.GetAttribute("scene_name");
                 }
             }
-            XmlElement? hide = settlement["Components"]?.ChildNodes.OfType<XmlElement>().FirstOrDefault(c => c.Name == "Hideout");
-            return hide?.GetAttribute("scene_name") ?? "";
+            XmlElement? hideoutComponent = settlement["Components"]?.ChildNodes.OfType<XmlElement>().FirstOrDefault(c => c.Name == "Hideout");
+            return hideoutComponent?.GetAttribute("scene_name") ?? "";
         }
 
         /// <summary>
         /// Reads posX and posY from a settlement row.
         /// </summary>
-        private static bool TryPos(XmlElement r, out Vec2 p)
+        private static bool TryReadPosition(XmlElement row, out Vec2 position)
         {
-            p = default;
-            if (!double.TryParse(r.GetAttribute("posX"), NumberStyles.Float, CultureInfo.InvariantCulture, out double x))
+            position = default;
+            if (!double.TryParse(row.GetAttribute("posX"), NumberStyles.Float, CultureInfo.InvariantCulture, out double x))
                 return false;
-            if (!double.TryParse(r.GetAttribute("posY"), NumberStyles.Float, CultureInfo.InvariantCulture, out double y))
+            if (!double.TryParse(row.GetAttribute("posY"), NumberStyles.Float, CultureInfo.InvariantCulture, out double y))
                 return false;
-            p = new Vec2((float)x, (float)y);
+            position = new Vec2((float)x, (float)y);
             return true;
         }
 
         /// <summary>
         /// Gets the free donor closest to a point. Ties keep file order so every load plans the same.
         /// </summary>
-        private static Donor Nearest(List<Donor> free, Vec2 anchor)
+        /// <summary>
+        /// Gets the hideouts that may become camps: from each bandit culture, the share given by fraction (rounded down),
+        /// taking the ones closest to a clan that needs a camp. The rest stay bandit hideouts.
+        /// </summary>
+        /// <param name="anchors">homes of the clans that still need camps</param>
+        /// <param name="log">write each culture's count to IMF.log</param>
+        private static List<Donor> GetDonorPool(List<Donor> donors, List<Vec2> anchors, double fraction, bool log)
+        {
+            var pool = new List<Donor>();
+            if (anchors.Count == 0)
+                return pool;
+            foreach (IGrouping<string, Donor> banditCulture in donors.GroupBy(d => d.BanditCulture, StringComparer.Ordinal))
+            {
+                int hideoutCount = banditCulture.Count();
+                int allowed = (int)Math.Floor(fraction * hideoutCount);
+                pool.AddRange(banditCulture
+                    .OrderBy(d => anchors.Min(anchor => anchor.DistanceSquared(d.Position)))
+                    .ThenBy(d => d.Id, StringComparer.Ordinal)
+                    .Take(allowed));
+                if (log)
+                    IMFDiagnostics.Verbose($"[Hideouts] {(banditCulture.Key.Length > 0 ? banditCulture.Key : "no culture")}: {allowed} of {hideoutCount} hideouts can become camps");
+            }
+            return pool;
+        }
+
+        private static Donor FindNearestDonor(List<Donor> free, Vec2 anchor)
         {
             Donor best = free[0];
-            double bestD = Dist2(anchor, best.Pos);
+            double bestDistance = anchor.DistanceSquared(best.Position);
             for (int i = 1; i < free.Count; i++)
             {
-                double d = Dist2(anchor, free[i].Pos);
-                if (d < bestD)
+                double distance = anchor.DistanceSquared(free[i].Position);
+                if (distance < bestDistance)
                 {
                     best = free[i];
-                    bestD = d;
+                    bestDistance = distance;
                 }
             }
             return best;
         }
 
-        private static double Dist2(Vec2 a, Vec2 b) => a.DistanceSquared(b);
-
-        private static double Dist(Vec2 a, Vec2 b) => a.Distance(b);
-
-        private static string Attr(XmlElement e, string name, string fallback)
+        private static string ReadAttribute(XmlElement element, string name, string fallback)
         {
-            string v = e.GetAttribute(name);
-            return v.Length > 0 ? v : fallback;
+            string value = element.GetAttribute(name);
+            return value.Length > 0 ? value : fallback;
         }
 
         private static readonly string[] SceneAttributes = { "scene_name", "scene_name_1", "scene_name_2", "scene_name_3" };
@@ -491,29 +516,30 @@ namespace ImprovedMinorFactions
         /// Sets the scenes mf_data.xml lists for a faction on that faction's camps, going through the list in order.
         /// </summary>
         /// <returns>how many rows changed</returns>
-        internal static int ApplyConfigScenes(XmlDocument doc, ConfigView config)
+        internal static int ApplyConfigScenes(XmlDocument doc, IMFConfig config)
         {
             XmlElement? root = doc.DocumentElement;
             if (root == null)
                 return 0;
 
-            var byClan = new Dictionary<string, List<XmlElement>>(StringComparer.Ordinal);
-            foreach (XmlElement r in root.ChildNodes.OfType<XmlElement>().Where(e => e.Name == "Settlement"))
+            // clan id -> its camp rows
+            var rowsByClan = new Dictionary<string, List<XmlElement>>(StringComparer.Ordinal);
+            foreach (XmlElement row in root.ChildNodes.OfType<XmlElement>().Where(e => e.Name == "Settlement"))
             {
-                if (!HasMfComponent(r))
+                if (!HasMfComponent(row))
                     continue;
-                string owner = ClanRegistry.StripPrefix(r.GetAttribute("owner"), "Faction.");
+                string owner = ClanRegistry.StripPrefix(row.GetAttribute("owner"), "Faction.");
                 if (owner.Length == 0 || owner == UnassignedOwner)
                     continue;
-                if (!byClan.TryGetValue(owner, out List<XmlElement>? list))
-                    byClan[owner] = list = new List<XmlElement>();
-                list.Add(r);
+                if (!rowsByClan.TryGetValue(owner, out List<XmlElement>? clanRows))
+                    rowsByClan[owner] = clanRows = new List<XmlElement>();
+                clanRows.Add(row);
             }
 
             int changed = 0;
-            foreach (KeyValuePair<string, List<XmlElement>> pair in byClan)
+            foreach (KeyValuePair<string, List<XmlElement>> pair in rowsByClan)
             {
-                IReadOnlyList<string> scenes = config.Scenes(pair.Key);
+                IReadOnlyList<string> scenes = config.GetUsableScenes(pair.Key);
                 if (scenes.Count == 0)
                     continue;
                 List<XmlElement> rows = pair.Value.OrderBy(r => r.GetAttribute("id"), StringComparer.Ordinal).ToList();
@@ -531,24 +557,24 @@ namespace ImprovedMinorFactions
         private static bool SetScene(XmlElement row, string scene)
         {
             bool changed = false;
-            XmlElement? comp = row["Components"]?.ChildNodes.OfType<XmlElement>().FirstOrDefault(c => c.Name == "MinorFactionHideout");
-            if (comp != null && comp.GetAttribute("scene_name") != scene)
+            XmlElement? mfComponent = row["Components"]?.ChildNodes.OfType<XmlElement>().FirstOrDefault(c => c.Name == "MinorFactionHideout");
+            if (mfComponent != null && mfComponent.GetAttribute("scene_name") != scene)
             {
-                comp.SetAttribute("scene_name", scene);
+                mfComponent.SetAttribute("scene_name", scene);
                 changed = true;
             }
             XmlElement? locations = row["Locations"];
             if (locations != null)
             {
-                foreach (XmlElement loc in locations.ChildNodes.OfType<XmlElement>().Where(l => l.Name == "Location" && l.GetAttribute("scene_name").Length > 0))
+                foreach (XmlElement location in locations.ChildNodes.OfType<XmlElement>().Where(l => l.Name == "Location" && l.GetAttribute("scene_name").Length > 0))
                 {
-                    foreach (string attr in SceneAttributes)
+                    foreach (string sceneAttribute in SceneAttributes)
                     {
-                        if (attr != "scene_name" && !loc.HasAttribute(attr))
+                        if (sceneAttribute != "scene_name" && !location.HasAttribute(sceneAttribute))
                             continue;
-                        if (loc.GetAttribute(attr) != scene)
+                        if (location.GetAttribute(sceneAttribute) != scene)
                         {
-                            loc.SetAttribute(attr, scene);
+                            location.SetAttribute(sceneAttribute, scene);
                             changed = true;
                         }
                     }
@@ -556,8 +582,6 @@ namespace ImprovedMinorFactions
             }
             return changed;
         }
-
-        private const double PositionEpsilon = 0.01;
 
         /// <summary>
         /// Rebuilds camps on a saved game. settlements.xml is reread on every load but the conversions aren't in it,
@@ -568,14 +592,14 @@ namespace ImprovedMinorFactions
         /// <param name="settlementSaved">true if the save has a settlement with that id</param>
         /// <param name="clanExists">true if the clan exists in the save</param>
         /// <param name="isBanditCulture">true for bandit cultures, those can't be used on a camp</param>
-        /// <returns>counts and log lines for IMF.log</returns>
+        /// <returns>counts for the summary line in IMF.log</returns>
         public static GeneratorReport ApplySaved(XmlDocument doc,
             Func<string, SavedHideout?> savedHideout,
             Func<string, bool> settlementSaved,
             Func<string, bool> clanExists,
             Func<string, bool> isBanditCulture,
             GeneratorContext? context = null,
-            ConfigView? config = null)
+            IMFConfig? config = null)
         {
             var report = new GeneratorReport();
             XmlElement? root = doc.DocumentElement;
@@ -586,20 +610,21 @@ namespace ImprovedMinorFactions
             }
 
             List<XmlElement> rows = root.ChildNodes.OfType<XmlElement>().Where(e => e.Name == "Settlement").ToList();
+            // settlement id -> its map position
             var coords = new Dictionary<string, Vec2>(StringComparer.Ordinal);
-            foreach (XmlElement r in rows)
-                if (TryPos(r, out Vec2 p))
-                    coords[r.GetAttribute("id")] = p;
+            foreach (XmlElement row in rows)
+                if (TryReadPosition(row, out Vec2 position))
+                    coords[row.GetAttribute("id")] = position;
 
             var toRemove = new List<XmlElement>();
-            foreach (XmlElement r in rows)
+            foreach (XmlElement row in rows)
             {
-                bool isMf = HasMfComponent(r);
-                bool isBandit = !isMf && HasComponent(r, "Hideout");
+                bool isMf = HasMfComponent(row);
+                bool isBandit = !isMf && HasComponent(row, "Hideout");
                 if (!isMf && !isBandit)
                     continue;
 
-                string id = r.GetAttribute("id");
+                string id = row.GetAttribute("id");
                 SavedHideout? saved = id.Length == 0 ? null : savedHideout(id);
 
                 if (saved == null || saved.OwnerId.Length == 0)
@@ -608,24 +633,24 @@ namespace ImprovedMinorFactions
                     {
                         if (context != null && context.IsForeign(id))
                         {
-                            toRemove.Add(r);
+                            toRemove.Add(row);
                             report.ForeignDropped++;
-                            report.Lines.Add($"foreign {id} dropped");
+                            IMFDiagnostics.Verbose($"[Hideouts] foreign {id} dropped");
                             continue;
                         }
-                        string owner = ClanRegistry.StripPrefix(r.GetAttribute("owner"), "Faction.");
+                        string owner = ClanRegistry.StripPrefix(row.GetAttribute("owner"), "Faction.");
                         if (config != null && owner.Length > 0 && owner != UnassignedOwner && !config.IsEnabled(owner))
                         {
-                            toRemove.Add(r);
+                            toRemove.Add(row);
                             report.DisabledDropped++;
-                            report.Lines.Add($"disabled {id} dropped");
+                            IMFDiagnostics.Verbose($"[Hideouts] disabled {id} dropped");
                             continue;
                         }
                         if (owner.Length > 0 && owner != UnassignedOwner && !clanExists(owner))
                         {
-                            toRemove.Add(r);
+                            toRemove.Add(row);
                             report.OrphansDropped++;
-                            report.Lines.Add($"orphan {id} owner={owner} dropped");
+                            IMFDiagnostics.Verbose($"[Hideouts] orphan {id} owner={owner} dropped");
                         }
                     }
                     continue;
@@ -633,48 +658,30 @@ namespace ImprovedMinorFactions
 
                 if (isBandit)
                 {
-                    string scene = FirstScene(r);
+                    string scene = GetFirstScene(row);
                     if (scene.Length == 0)
                     {
-                        report.Lines.Add($"{id}: saved as an IMF hideout of {saved.OwnerId} but the row has no battle scene, left as is");
+                        IMFDiagnostics.Verbose($"[Hideouts] {id}: saved as an IMF hideout of {saved.OwnerId} but the row has no battle scene, left as is");
                         continue;
                     }
-                    coords.TryGetValue(id, out Vec2 at);
-                    var donor = new Donor { Row = r, Id = id, Pos = at, Scene = scene };
+                    coords.TryGetValue(id, out Vec2 position);
+                    var donor = new Donor { Row = row, Id = id, Position = position, Scene = scene };
                     string culture = !string.IsNullOrEmpty(saved.CultureRef) && !isBanditCulture(saved.CultureRef!)
                         ? saved.CultureRef!
-                        : NearestRegularCulture(at, isBanditCulture, rows, coords, r.GetAttribute("culture"));
+                        : GetNearestRegularCulture(position, isBanditCulture, rows, coords, row.GetAttribute("culture"));
                     ConvertRow(doc, donor, saved.OwnerId, culture);
                     report.Converted++;
-                    report.Lines.Add($"{id} -> {saved.OwnerId} (from the save)");
+                    IMFDiagnostics.Verbose($"[Hideouts] {id} -> {saved.OwnerId} (from the save)");
                 }
-
-                if (saved.HasPosition && RestorePosition(r, saved))
-                    report.PositionsRestored++;
             }
 
-            foreach (XmlElement r in toRemove)
-                root.RemoveChild(r);
+            foreach (XmlElement row in toRemove)
+                root.RemoveChild(row);
             if (config != null)
                 report.ScenesSet += ApplyConfigScenes(doc, config);
             return report;
         }
 
-        /// <summary>
-        /// Writes the saved position into a row and clears its gate position so the game puts the gate on the camp.
-        /// </summary>
-        /// <returns>true if the position changed</returns>
-        private static bool RestorePosition(XmlElement row, SavedHideout saved)
-        {
-            bool had = TryPos(row, out Vec2 current);
-            if (had && Math.Abs(current.X - saved.X) < PositionEpsilon && Math.Abs(current.Y - saved.Y) < PositionEpsilon)
-                return false;
-            row.SetAttribute("posX", saved.X.ToString("R", CultureInfo.InvariantCulture));
-            row.SetAttribute("posY", saved.Y.ToString("R", CultureInfo.InvariantCulture));
-            row.RemoveAttribute("gate_posX");
-            row.RemoveAttribute("gate_posY");
-            return true;
-        }
     }
 
     /// <summary>
@@ -682,6 +689,7 @@ namespace ImprovedMinorFactions
     /// </summary>
     public sealed class GeneratorContext
     {
+        // ids of the camp rows our settlements.xml ships
         public ISet<string> ShippedRowIds { get; set; } = new HashSet<string>(StringComparer.Ordinal);
 
         public bool? BaseMapPresent { get; set; }
@@ -703,10 +711,10 @@ namespace ImprovedMinorFactions
             if (baseRegular.Count == 0)
                 return null;
             int found = 0;
-            foreach (KeyValuePair<string, Vec2> b in baseRegular)
+            foreach (KeyValuePair<string, Vec2> baseSettlement in baseRegular)
             {
-                if (loaded.TryGetValue(b.Key, out Vec2 p)
-                    && Math.Abs(p.X - b.Value.X) <= tolerance && Math.Abs(p.Y - b.Value.Y) <= tolerance)
+                if (loaded.TryGetValue(baseSettlement.Key, out Vec2 loadedPosition)
+                    && Math.Abs(loadedPosition.X - baseSettlement.Value.X) <= tolerance && Math.Abs(loadedPosition.Y - baseSettlement.Value.Y) <= tolerance)
                     found++;
             }
             return found >= minFraction * baseRegular.Count;
@@ -721,6 +729,7 @@ namespace ImprovedMinorFactions
         /// <param name="regularOnly">skip hideouts and camps</param>
         public static Dictionary<string, Vec2> SettlementPositions(XmlDocument doc, bool regularOnly)
         {
+            // settlement id -> its map position
             var positions = new Dictionary<string, Vec2>(StringComparer.Ordinal);
             foreach (XmlElement row in Rows(doc, regularOnly))
             {
@@ -742,10 +751,10 @@ namespace ImprovedMinorFactions
                     continue;
                 if (regularOnly)
                 {
-                    XmlElement? comps = row["Components"];
-                    bool hideout = comps != null && comps.ChildNodes.OfType<XmlElement>().Any(c =>
+                    XmlElement? components = row["Components"];
+                    bool isHideout = components != null && components.ChildNodes.OfType<XmlElement>().Any(c =>
                         c.Name == "Hideout" || c.Name == "MinorFactionHideout" || c.Name == "CustomSettlementComponent");
-                    if (hideout)
+                    if (isHideout)
                         continue;
                 }
                 yield return row;
@@ -755,7 +764,7 @@ namespace ImprovedMinorFactions
 
     /// <summary>
     /// Settings from the optional ModuleData/imf_hideouts.xml, e.g.
-    /// &lt;HideoutGenerator enabled="true" force="false" per_clan="" max_donor_fraction="0.4"/&gt;
+    /// &lt;HideoutGenerator enabled="true" force="false" per_clan="" max_donor_fraction="0.25" max_fair_donor_fraction="0.4"/&gt;
     /// Everything is optional, no file (or one we can't read) just means the defaults.
     /// </summary>
     public sealed class GeneratorOptions
@@ -767,46 +776,53 @@ namespace ImprovedMinorFactions
 
         public int? PerClan { get; set; }
 
+        // share of each bandit culture's hideouts that may become camps
+        public double MaxDonorFraction { get; set; } = 0.25;
 
-        public double MaxDonorFraction { get; set; } = 0.4;
+        // the same share when there are too few hideouts for every clan to get one
+        public double MaxFairDonorFraction { get; set; } = 0.4;
 
         /// <summary>
         /// Reads the options file, or returns the defaults if it's missing or broken.
         /// </summary>
         public static GeneratorOptions Load(string path)
         {
-            var o = new GeneratorOptions();
+            var options = new GeneratorOptions();
+            // reads a file from disk, it can be locked or not valid xml
             try
             {
                 if (!File.Exists(path))
-                    return o;
-                var d = new XmlDocument();
-                d.Load(path);
-                XmlElement? e = d.DocumentElement;
-                if (e == null || e.Name != "HideoutGenerator")
-                    return o;
+                    return options;
+                var optionsDoc = new XmlDocument();
+                optionsDoc.Load(path);
+                XmlElement? root = optionsDoc.DocumentElement;
+                if (root == null || root.Name != "HideoutGenerator")
+                    return options;
 
-                o.Enabled = Bool(e, "enabled", true);
-                o.Force = Bool(e, "force", false);
-                if (int.TryParse(e.GetAttribute("per_clan"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int pc) && pc > 0)
-                    o.PerClan = pc;
-                if (double.TryParse(e.GetAttribute("max_donor_fraction"), NumberStyles.Float, CultureInfo.InvariantCulture, out double f)
-                    && f >= 0.0 && f <= 1.0)
-                    o.MaxDonorFraction = f;
+                options.Enabled = ReadBool(root, "enabled", true);
+                options.Force = ReadBool(root, "force", false);
+                if (int.TryParse(root.GetAttribute("per_clan"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int perClan) && perClan > 0)
+                    options.PerClan = perClan;
+                if (double.TryParse(root.GetAttribute("max_donor_fraction"), NumberStyles.Float, CultureInfo.InvariantCulture, out double maxDonorFraction)
+                    && maxDonorFraction >= 0.0 && maxDonorFraction <= 1.0)
+                    options.MaxDonorFraction = maxDonorFraction;
+                if (double.TryParse(root.GetAttribute("max_fair_donor_fraction"), NumberStyles.Float, CultureInfo.InvariantCulture, out double maxFairDonorFraction)
+                    && maxFairDonorFraction >= 0.0 && maxFairDonorFraction <= 1.0)
+                    options.MaxFairDonorFraction = maxFairDonorFraction;
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                IMFDiagnostics.Verbose($"[Hideouts] imf_hideouts.xml unreadable, using defaults: {e.Message}");
+                IMFDiagnostics.Verbose($"[Hideouts] imf_hideouts.xml unreadable, using defaults: {ex.Message}");
                 return new GeneratorOptions();
             }
-            return o;
+            return options;
         }
 
-        private static bool Bool(XmlElement e, string name, bool fallback)
+        private static bool ReadBool(XmlElement element, string name, bool fallback)
         {
-            string v = e.GetAttribute(name);
-            if (string.Equals(v, "true", StringComparison.OrdinalIgnoreCase)) return true;
-            if (string.Equals(v, "false", StringComparison.OrdinalIgnoreCase)) return false;
+            string value = element.GetAttribute(name);
+            if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)) return false;
             return fallback;
         }
     }
@@ -821,46 +837,28 @@ namespace ImprovedMinorFactions
         public int Clans { get; set; }
         public int Covered { get; set; }
         public int Donors { get; set; }
+        public int Pool { get; set; }       // donors that may become camps under the per-culture cap
         public int Converted { get; set; }
         public int OrphansDropped { get; set; }
         public int ForcedRemoved { get; set; }
         public int ForeignDropped { get; set; }      // our own rows that got dropped because the base map isn't loaded
         public int DisabledDropped { get; set; }
         public int ScenesSet { get; set; }
-        public int PositionsRestored { get; set; }
 
         public List<string> Short { get; } = new List<string>();
-        public List<string> Lines { get; } = new List<string>();
 
         public string Summary() =>
             Skipped != null
                 ? "[Hideouts] skipped: " + Skipped
-                : $"[Hideouts] clans={Clans} covered={Covered} donors={Donors} converted={Converted} " +
+                : $"[Hideouts] clans={Clans} covered={Covered} donors={Donors} pool={Pool} converted={Converted} " +
                   $"short=[{string.Join(",", Short)}] orphans_dropped={OrphansDropped} forced_removed={ForcedRemoved} foreign_dropped={ForeignDropped} disabled_dropped={DisabledDropped} scenes_set={ScenesSet}";
 
         public string SavedSummary() =>
             Skipped != null
                 ? "[Hideouts] saved game: skipped: " + Skipped
-                : $"[Hideouts] saved game: converted={Converted} positions_restored={PositionsRestored} orphans_dropped={OrphansDropped} foreign_dropped={ForeignDropped} disabled_dropped={DisabledDropped} scenes_set={ScenesSet}";
+                : $"[Hideouts] saved game: converted={Converted} orphans_dropped={OrphansDropped} foreign_dropped={ForeignDropped} disabled_dropped={DisabledDropped} scenes_set={ScenesSet}";
     }
 
-    /// <summary>
-    /// Ids of camps converted from bandit hideouts. These keep the spot the map gave them and are never moved by HideoutPlacement.
-    /// </summary>
-    public static class GeneratedHideouts
-    {
-        private static readonly HashSet<string> Ids = new HashSet<string>(StringComparer.Ordinal);
-
-        public static void Add(string id)
-        {
-            if (!string.IsNullOrEmpty(id))
-                Ids.Add(id);
-        }
-
-        public static bool Contains(string id) => !string.IsNullOrEmpty(id) && Ids.Contains(id);
-
-        public static void Clear() => Ids.Clear();
-    }
 
     /// <summary>
     /// A clan as read from the factions XML, before any Clan object exists.
@@ -877,12 +875,13 @@ namespace ImprovedMinorFactions
     }
 
     /// <summary>
-    /// Clans, bandit cultures and mf_data camp counts captured from the XML as it loads, for the generator to plan with.
+    /// Clans and bandit cultures captured from the XML as it loads, for the generator to plan with.
     /// </summary>
     public sealed class ClanRegistry
     {
+        // clan id -> what the factions xml says about it
         private readonly Dictionary<string, ClanInfo> _clans = new Dictionary<string, ClanInfo>(StringComparer.Ordinal);
-        private readonly Dictionary<string, int> _activeHideouts = new Dictionary<string, int>(StringComparer.Ordinal);
+        // "Culture.x" refs of bandit cultures
         private readonly HashSet<string> _banditCultures = new HashSet<string>(StringComparer.Ordinal);
 
         public int Count => _clans.Count;
@@ -895,22 +894,19 @@ namespace ImprovedMinorFactions
 
         public bool Contains(string id) => _clans.ContainsKey(id);
 
-        public int? ActiveHideoutsFor(string id) => _activeHideouts.TryGetValue(id, out int n) ? n : (int?)null;
-
         public void Clear()
         {
             _clans.Clear();
-            _activeHideouts.Clear();
             _banditCultures.Clear();
         }
 
         public void CaptureCultures(XmlDocument culturesDoc)
         {
-            foreach (XmlElement c in culturesDoc.GetElementsByTagName("Culture"))
+            foreach (XmlElement culture in culturesDoc.GetElementsByTagName("Culture"))
             {
-                string id = c.GetAttribute("id");
-                if (id.Length > 0 && Flag(c, "is_bandit"))
-                    _banditCultures.Add("Culture." + id);
+                string cultureId = culture.GetAttribute("id");
+                if (cultureId.Length > 0 && IsAttributeTrue(culture, "is_bandit"))
+                    _banditCultures.Add("Culture." + cultureId);
             }
         }
 
@@ -919,46 +915,31 @@ namespace ImprovedMinorFactions
         /// </summary>
         public void Capture(XmlDocument factionsDoc)
         {
-            foreach (XmlElement f in factionsDoc.GetElementsByTagName("Faction"))
+            foreach (XmlElement faction in factionsDoc.GetElementsByTagName("Faction"))
             {
-                string id = f.GetAttribute("id");
-                if (id.Length == 0)
+                string clanId = faction.GetAttribute("id");
+                if (clanId.Length == 0)
                     continue;
-                string owner = f.GetAttribute("owner");
-                string home = StripPrefix(f.GetAttribute("initial_home_settlement"), "Settlement.");
-                _clans[id] = new ClanInfo
+                string owner = faction.GetAttribute("owner");
+                string home = StripPrefix(faction.GetAttribute("initial_home_settlement"), "Settlement.");
+                _clans[clanId] = new ClanInfo
                 {
-                    Id = id,
-                    Culture = f.GetAttribute("culture"),
+                    Id = clanId,
+                    Culture = faction.GetAttribute("culture"),
                     HomeId = home.Length > 0 ? home : null,
-                    IsMinor = Flag(f, "is_minor_faction"),
-                    IsNomad = Flag(f, "is_nomad"),
-                    IsBandit = Flag(f, "is_bandit"),
-                    IsPlayer = id == "player_faction" || owner.StartsWith("Hero.main_hero", StringComparison.Ordinal),
+                    IsMinor = IsAttributeTrue(faction, "is_minor_faction"),
+                    IsNomad = IsAttributeTrue(faction, "is_nomad"),
+                    IsBandit = IsAttributeTrue(faction, "is_bandit"),
+                    IsPlayer = clanId == "player_faction" || owner.StartsWith("Hero.main_hero", StringComparison.Ordinal),
                 };
-            }
-        }
-
-        /// <summary>
-        /// Reads num_active_hideouts per clan from mf_data.xml.
-        /// </summary>
-        public void CaptureMfData(XmlDocument mfDoc)
-        {
-            foreach (XmlElement m in mfDoc.GetElementsByTagName("MFData"))
-            {
-                string clan = StripPrefix(m.GetAttribute("minor_faction"), "Faction.");
-                if (clan.Length == 0)
-                    continue;
-                if (int.TryParse(m.GetAttribute("num_active_hideouts"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n))
-                    _activeHideouts[clan] = n;
             }
         }
 
         internal static string StripPrefix(string value, string prefix) =>
             value.StartsWith(prefix, StringComparison.Ordinal) ? value.Substring(prefix.Length) : value;
 
-        private static bool Flag(XmlElement e, string attr) =>
-            string.Equals(e.GetAttribute(attr), "true", StringComparison.OrdinalIgnoreCase);
+        private static bool IsAttributeTrue(XmlElement element, string attributeName) =>
+            string.Equals(element.GetAttribute(attributeName), "true", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -974,7 +955,9 @@ namespace ImprovedMinorFactions
         public static IEnumerable<string> ParseClanIds(string xml)
         {
             var found = new List<string>();
+            // clan ids already returned, to list each once
             var seen = new HashSet<string>(StringComparer.Ordinal);
+            // the xml comes from another mod
             try
             {
                 var doc = new XmlDocument();
@@ -986,9 +969,9 @@ namespace ImprovedMinorFactions
                         found.Add(id);
                 }
             }
-            catch (XmlException e)
+            catch (XmlException ex)
             {
-                IMFDiagnostics.Verbose($"[Hideouts] spawn list is not valid xml: {e.Message}");
+                IMFDiagnostics.Verbose($"[Hideouts] spawn list is not valid xml: {ex.Message}");
             }
             return found;
         }

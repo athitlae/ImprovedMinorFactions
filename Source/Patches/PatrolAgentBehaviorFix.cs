@@ -14,23 +14,23 @@ namespace ImprovedMinorFactions.Patches
         private static readonly FieldInfo PatrolPointsField = AccessTools.Field(typeof(PatrolAgentBehavior), "_patrolPoints");
 
         /// <summary>
-        /// Checks if the behavior's patrol point list is missing or empty.
+        /// Checks if the behavior has patrol points to walk. Says yes when the field can't be read, so the game runs as usual.
         /// </summary>
-        private static bool HasNoPatrolPoints(PatrolAgentBehavior behavior)
+        private static bool HasPatrolPoints(PatrolAgentBehavior behavior)
         {
             if (behavior == null)
-                return true;
-            if (PatrolPointsField == null)
                 return false;
+            if (PatrolPointsField == null)
+                return true;
             var points = PatrolPointsField.GetValue(behavior) as PatrolPoint[];
-            return points == null || points.Length == 0;
+            return points != null && points.Length > 0;
         }
 
         [HarmonyPatch("OnActivate")]
         [HarmonyPrefix]
         private static bool OnActivatePrefix(PatrolAgentBehavior __instance)
         {
-            if (!HasNoPatrolPoints(__instance))
+            if (HasPatrolPoints(__instance))
                 return true;
             IMFDiagnostics.Verbose("PatrolAgentBehavior.OnActivate skipped: no patrol points set");
             return false;
@@ -40,14 +40,14 @@ namespace ImprovedMinorFactions.Patches
         [HarmonyPrefix]
         private static bool TickPrefix(PatrolAgentBehavior __instance)
         {
-            return !HasNoPatrolPoints(__instance);
+            return HasPatrolPoints(__instance);
         }
 
         [HarmonyPatch("OnDeactivate")]
         [HarmonyPrefix]
         private static bool OnDeactivatePrefix(PatrolAgentBehavior __instance)
         {
-            return !HasNoPatrolPoints(__instance);
+            return HasPatrolPoints(__instance);
         }
     }
 }

@@ -1,6 +1,8 @@
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using System;
+using TaleWorlds.CampaignSystem.Encounters;
 using TaleWorlds.CampaignSystem.Party;
 using TaleWorlds.CampaignSystem.Settlements;
 using TaleWorlds.CampaignSystem.ViewModelCollection;
@@ -12,7 +14,7 @@ namespace ImprovedMinorFactions
 {
     /// <summary>
     /// Small shared helpers: telling camps apart from other settlements, relations between the player and minor factions,
-    /// picking a clan's entry-level troops, and reflection shortcuts for private game members.
+    /// picking a clan's lowest tier troops, and reflection shortcuts for private game members.
     /// </summary>
     public static class Helpers
     {
@@ -111,35 +113,6 @@ namespace ImprovedMinorFactions
         }
 
         /// <summary>
-        /// Checks if a clan is the player's own clan, is led by or includes the player, or has the highest relation with the player.
-        /// Good relations alone don't count, those camps can still be attacked.
-        /// </summary>
-        internal static bool IsFriendlyToPlayer(Clan minorFaction)
-        {
-            if (minorFaction == null)
-                return false;
-            // Clan.PlayerClan can still be the old clan right at the start, go through MainHero instead.
-            Clan own = Hero.MainHero.Clan;
-            return minorFaction == Clan.PlayerClan
-                || minorFaction == own
-                || minorFaction.Leader == Hero.MainHero
-                || minorFaction.Heroes.Contains(Hero.MainHero)
-                || (own ?? Clan.PlayerClan).GetRelationWithClan(minorFaction) >= MaxRelation;
-        }
-
-        private const int MaxRelation = 100;
-
-        /// <summary>
-        /// Checks if a camp belongs to a clan that is friendly to the player by IsFriendlyToPlayer.
-        /// </summary>
-        internal static bool IsFriendlyCamp(Settlement? camp)
-        {
-            if (camp == null)
-                return false;
-            return IsFriendlyToPlayer(camp.OwnerClan) || IsFriendlyToPlayer(GetMFHideout(camp)?.OwnerClan!);
-        }
-
-        /// <summary>
         /// Gets a settlement's camp component.
         /// </summary>
         /// <returns>the camp, or null if the settlement isn't one</returns>
@@ -193,36 +166,6 @@ namespace ImprovedMinorFactions
         }
 
         /// <summary>
-        /// Makes the notables in the player's camps supporters of the player's clan, used when the player plays as a minor faction.
-        /// </summary>
-        /// <returns>how many notables changed</returns>
-        internal static int MakeHideoutNotablesSupportPlayerClan()
-        {
-            Clan player = Clan.PlayerClan;
-            if (player == null || !player.IsMinorFaction || IMFManager.Current == null)
-                return 0;
-            MFData? data = IMFManager.Current.GetClanMFData(player);
-            if (data?.Hideouts == null)
-                return 0;
-            int changed = 0;
-            foreach (MinorFactionHideout hideout in data.Hideouts)
-            {
-                Settlement? settlement = hideout?.Settlement;
-                if (settlement == null)
-                    continue;
-                foreach (Hero notable in new List<Hero>(settlement.Notables))
-                {
-                    if (notable != null && notable.IsAlive && notable.SupporterOf != player)
-                    {
-                        notable.SupporterOf = player;
-                        changed++;
-                    }
-                }
-            }
-            return changed;
-        }
-
-        /// <summary>
         /// Gets a clan's basic troop, working it out from the clan's party template first if it is still the culture default.
         /// </summary>
         internal static CharacterObject? GetBasicTroop(Clan minorFaction)
@@ -237,10 +180,11 @@ namespace ImprovedMinorFactions
         /// Gets the lowest-tier troops in the clan's party template, weighted by their stack size.
         /// Falls back to the basic troop if the template has none.
         /// </summary>
-        internal static List<(CharacterObject Troop, double Weight)> GetEntryTroops(Clan clan)
+        private static List<(CharacterObject Troop, double Weight)> GetLowestTierTroops(Clan clan)
         {
             var result = new List<(CharacterObject, double)>();
-            var byId = new Dictionary<string, CharacterObject>();
+            // troop id -> the troop, to turn the weighted stacks back into troops
+            var troopsById = new Dictionary<string, CharacterObject>();
             var stacks = new List<TroopStackInfo>();
             if (clan?.DefaultPartyTemplate != null && clan.DefaultPartyTemplate.Stacks != null)
             {
@@ -249,54 +193,54 @@ namespace ImprovedMinorFactions
                     CharacterObject? troop = stack.Character;
                     if (troop == null)
                         continue;
-                    byId[troop.StringId] = troop;
+                    troopsById[troop.StringId] = troop;
                     stacks.Add(new TroopStackInfo(troop.StringId, troop.Level, (stack.MinValue + stack.MaxValue) / 2.0));
                 }
             }
-            foreach (TroopStackInfo entry in LowestTierStacks(stacks))
-                result.Add((byId[entry.Id], entry.Weight));
-            
+            foreach (TroopStackInfo stackInfo in GetLowestTierStacks(stacks))
+                result.Add((troopsById[stackInfo.Id], stackInfo.Weight));
+
             if (result.Count == 0 && clan != null)
             {
-                CharacterObject? basic = GetBasicTroop(clan);
-                if (basic != null)
-                    result.Add((basic, 1.0));
+                CharacterObject? basicTroop = GetBasicTroop(clan);
+                if (basicTroop != null)
+                    result.Add((basicTroop, 1.0));
             }
             return result;
         }
 
         /// <summary>
-        /// Picks one entry-level troop at random, weighted by stack size.
+        /// Picks one of the clan's lowest tier troops at random, weighted by stack size.
         /// </summary>
         /// <returns>the troop, or null if the clan has none</returns>
-        internal static CharacterObject? GetEntryTroop(Clan clan)
+        internal static CharacterObject? PickLowestTierTroop(Clan clan)
         {
-            List<(CharacterObject Troop, double Weight)> entries = GetEntryTroops(clan);
-            int at = PickByWeight(AsInfos(entries), MBRandom.RandomFloat);
-            return at < 0 ? null : entries[at].Troop;
+            List<(CharacterObject Troop, double Weight)> troops = GetLowestTierTroops(clan);
+            int pickedIndex = PickByWeight(ToTroopStackInfos(troops), MBRandom.RandomFloat);
+            return pickedIndex < 0 ? null : troops[pickedIndex].Troop;
         }
 
         /// <summary>
-        /// Splits a number of recruits between the clan's entry-level troops by weight.
+        /// Splits a number of troops between the clan's lowest tier troops by weight.
         /// </summary>
         /// <param name="count">total troops to split</param>
-        internal static List<(CharacterObject Troop, int Count)> SplitEntryTroops(Clan clan, int count)
+        internal static List<(CharacterObject Troop, int Count)> SplitAmongLowestTierTroops(Clan clan, int count)
         {
-            var parts = new List<(CharacterObject, int)>();
-            List<(CharacterObject Troop, double Weight)> entries = GetEntryTroops(clan);
-            int[] split = SplitByWeight(AsInfos(entries), count);
+            var troopCounts = new List<(CharacterObject, int)>();
+            List<(CharacterObject Troop, double Weight)> troops = GetLowestTierTroops(clan);
+            int[] split = SplitByWeight(ToTroopStackInfos(troops), count);
             for (int i = 0; i < split.Length; i++)
                 if (split[i] > 0)
-                    parts.Add((entries[i].Troop, split[i]));
-            return parts;
+                    troopCounts.Add((troops[i].Troop, split[i]));
+            return troopCounts;
         }
 
-        private static List<TroopStackInfo> AsInfos(List<(CharacterObject Troop, double Weight)> entries)
+        private static List<TroopStackInfo> ToTroopStackInfos(List<(CharacterObject Troop, double Weight)> troops)
         {
-            var infos = new List<TroopStackInfo>(entries.Count);
-            foreach ((CharacterObject troop, double weight) in entries)
-                infos.Add(new TroopStackInfo(troop.StringId, troop.Level, weight));
-            return infos;
+            var stackInfos = new List<TroopStackInfo>(troops.Count);
+            foreach ((CharacterObject troop, double weight) in troops)
+                stackInfos.Add(new TroopStackInfo(troop.StringId, troop.Level, weight));
+            return stackInfos;
         }
 
         /// <summary>
@@ -365,7 +309,7 @@ namespace ImprovedMinorFactions
         /// <summary>
         /// Sets which battle side the player and the opponent are on in an encounter, the setters are private.
         /// </summary>
-        internal static void SetPlayerEncounterSides(TaleWorlds.CampaignSystem.Encounters.PlayerEncounter? encounter, BattleSideEnum playerSide, BattleSideEnum opponentSide)
+        internal static void SetPlayerEncounterSides(PlayerEncounter? encounter, BattleSideEnum playerSide, BattleSideEnum opponentSide)
         {
             if (encounter == null) return;
             CallPrivateMethod(encounter, "set_PlayerSide", new object[] { playerSide });
@@ -392,91 +336,111 @@ namespace ImprovedMinorFactions
         /// Keeps the stacks within one tier of the lowest level troop and merges repeats of the same troop.
         /// </summary>
         /// <returns>one entry per troop, weighted by stack size</returns>
-        internal static List<TroopStackInfo> LowestTierStacks(IEnumerable<TroopStackInfo> stacks)
+        private static List<TroopStackInfo> GetLowestTierStacks(IEnumerable<TroopStackInfo> stacks)
         {
-            var all = new List<TroopStackInfo>();
+            var validStacks = new List<TroopStackInfo>();
             if (stacks != null)
-                foreach (TroopStackInfo s in stacks)
-                    if (!string.IsNullOrEmpty(s.Id))
-                        all.Add(s);
-            if (all.Count == 0)
-                return all;
+                foreach (TroopStackInfo stack in stacks)
+                    if (!string.IsNullOrEmpty(stack.Id))
+                        validStacks.Add(stack);
+            if (validStacks.Count == 0)
+                return validStacks;
 
             int minLevel = int.MaxValue;
-            foreach (TroopStackInfo s in all)
-                minLevel = Math.Min(minLevel, s.Level);
+            foreach (TroopStackInfo stack in validStacks)
+                minLevel = Math.Min(minLevel, stack.Level);
 
-            var entries = new List<TroopStackInfo>();
-            foreach (TroopStackInfo s in all)
+            var lowestTierStacks = new List<TroopStackInfo>();
+            foreach (TroopStackInfo stack in validStacks)
             {
-                if (s.Level >= minLevel + TierSpan)
+                if (stack.Level >= minLevel + TierSpan)
                     continue;
-                double weight = Math.Max(1.0, s.Weight);
-                int at = entries.FindIndex(e => e.Id == s.Id);
-                if (at >= 0)
-                    entries[at] = new TroopStackInfo(s.Id, entries[at].Level, entries[at].Weight + weight);
+                double weight = Math.Max(1.0, stack.Weight);
+                int existingIndex = lowestTierStacks.FindIndex(kept => kept.Id == stack.Id);
+                if (existingIndex >= 0)
+                {
+                    TroopStackInfo existing = lowestTierStacks[existingIndex];
+                    lowestTierStacks[existingIndex] = new TroopStackInfo(stack.Id, existing.Level, existing.Weight + weight);
+                }
                 else
-                    entries.Add(new TroopStackInfo(s.Id, s.Level, weight));
+                    lowestTierStacks.Add(new TroopStackInfo(stack.Id, stack.Level, weight));
             }
-            return entries;
+            return lowestTierStacks;
         }
 
         /// <summary>
-        /// Picks an entry by weight.
+        /// Picks a stack by weight.
         /// </summary>
         /// <param name="roll">random number from 0 to 1</param>
         /// <returns>the index picked, or -1 if the list is empty</returns>
-        internal static int PickByWeight(IReadOnlyList<TroopStackInfo> entries, double roll)
+        private static int PickByWeight(IReadOnlyList<TroopStackInfo> stacks, double roll)
         {
-            if (entries == null || entries.Count == 0)
+            if (stacks == null || stacks.Count == 0)
                 return -1;
-            double total = 0;
-            foreach (TroopStackInfo e in entries)
-                total += e.Weight;
-            double at = Math.Min(Math.Max(roll, 0.0), 0.999999999) * total;
-            for (int i = 0; i < entries.Count; i++)
+            double totalWeight = 0;
+            foreach (TroopStackInfo stack in stacks)
+                totalWeight += stack.Weight;
+            double weightLeft = Math.Min(Math.Max(roll, 0.0), 0.999999999) * totalWeight;
+            for (int i = 0; i < stacks.Count; i++)
             {
-                at -= entries[i].Weight;
-                if (at < 0)
+                weightLeft -= stacks[i].Weight;
+                if (weightLeft < 0)
                     return i;
             }
-            return entries.Count - 1;
+            return stacks.Count - 1;
         }
 
         /// <summary>
-        /// Splits a count between entries by weight. Leftovers from rounding go to the entries that were closest to getting one more.
+        /// Splits a count between stacks by weight. Leftovers from rounding go to the stacks that were closest to getting one more.
         /// </summary>
-        /// <returns>the count for each entry, in the same order</returns>
-        internal static int[] SplitByWeight(IReadOnlyList<TroopStackInfo> entries, int count)
+        /// <returns>the count for each stack, in the same order</returns>
+        internal static int[] SplitByWeight(IReadOnlyList<TroopStackInfo> stacks, int count)
         {
-            int n = entries?.Count ?? 0;
-            var parts = new int[n];
-            if (n == 0 || count <= 0)
-                return parts;
+            int stackCount = stacks?.Count ?? 0;
+            var counts = new int[stackCount];
+            if (stackCount == 0 || count <= 0)
+                return counts;
 
-            double total = 0;
-            foreach (TroopStackInfo e in entries!)
-                total += e.Weight;
+            double totalWeight = 0;
+            foreach (TroopStackInfo stack in stacks!)
+                totalWeight += stack.Weight;
 
-            var remainder = new double[n];
+            var remainders = new double[stackCount];
             int given = 0;
-            for (int i = 0; i < n; i++)
+            for (int i = 0; i < stackCount; i++)
             {
-                double exact = count * entries[i].Weight / total;
-                parts[i] = (int)Math.Floor(exact);
-                remainder[i] = exact - parts[i];
-                given += parts[i];
+                double exact = count * stacks[i].Weight / totalWeight;
+                counts[i] = (int)Math.Floor(exact);
+                remainders[i] = exact - counts[i];
+                given += counts[i];
             }
             for (int left = count - given; left > 0; left--)
             {
-                int best = 0;
-                for (int i = 1; i < n; i++)
-                    if (remainder[i] > remainder[best])
-                        best = i;
-                parts[best]++;
-                remainder[best] = -1;
+                int closestIndex = 0;
+                for (int i = 1; i < stackCount; i++)
+                    if (remainders[i] > remainders[closestIndex])
+                        closestIndex = i;
+                counts[closestIndex]++;
+                remainders[closestIndex] = -1;
             }
-            return parts;
+            return counts;
+        }
+
+        /// <summary>
+        /// Gets the IMF module folder, two levels up from our dll (bin\Win64_Shipping_Client).
+        /// </summary>
+        internal static string GetModuleFolder()
+        {
+            string dllPath = typeof(Helpers).Assembly.Location;
+            return Path.GetFullPath(Path.Combine(Path.GetDirectoryName(dllPath)!, "..", ".."));
+        }
+
+        /// <summary>
+        /// Checks if the game is loading a save rather than starting a new campaign.
+        /// </summary>
+        internal static bool IsLoadingSavedCampaign()
+        {
+            return Campaign.Current?.CampaignGameLoadingType == Campaign.GameLoadingType.SavedCampaign;
         }
     }
 

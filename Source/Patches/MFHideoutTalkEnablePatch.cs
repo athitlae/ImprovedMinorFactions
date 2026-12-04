@@ -1,5 +1,6 @@
 using HarmonyLib;
 using TaleWorlds.CampaignSystem.GameMenus;
+using TaleWorlds.CampaignSystem.GameState;
 using TaleWorlds.CampaignSystem.Settlements;
 
 namespace ImprovedMinorFactions.Patches
@@ -11,8 +12,9 @@ namespace ImprovedMinorFactions.Patches
     [HarmonyPatch(typeof(GameMenuOption), "GetConditionsHold")]
     public class MFHideoutTalkEnablePatch
     {
-        static void Postfix(GameMenuOption __instance, TaleWorlds.CampaignSystem.GameState.MenuContext menuContext, ref bool __result)
+        static void Postfix(GameMenuOption __instance, MenuContext menuContext, ref bool __result)
         {
+            // OnCondition is the menu option's own callback, from the game or another mod
             try
             {
                 if (__result || __instance.OnCondition == null)
