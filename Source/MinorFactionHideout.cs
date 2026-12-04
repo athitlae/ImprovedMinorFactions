@@ -99,9 +99,12 @@ namespace ImprovedMinorFactions
             {
                 IMFDiagnostics.Info($"{this.Settlement?.StringId} started without {(notable1 == null ? "notable#1 " : "")}{(notable2 == null ? "notable#2" : "")}");
             }
+            if (notable1 != null)
+                notable1.IsMinorFactionHero = true;
+            if (notable2 != null)
+                notable2.IsMinorFactionHero = true;
 
-            ActivateHideout();
-            base.Settlement.Militia = IMFModels.NumMilitiaFirstTime(this.OwnerClan!);
+            ActivateHideout(firstTime: true);
             this.Hearth = 350;
         }
 
@@ -219,7 +222,7 @@ namespace ImprovedMinorFactions
         /// <summary>
         /// Activates the camp: places it on the map, picks a scene for the ground, fills the militia and makes it the clan's home.
         /// </summary>
-        private void ActivateHideout()
+        private void ActivateHideout(bool firstTime = false)
         {
             HideoutPlacement.PlaceOnActivation(this);
             this.EnsureTerrainFittingScene();
@@ -234,9 +237,10 @@ namespace ImprovedMinorFactions
             }
             this._activationTime = CampaignTime.Now;
 
-            // Start with a strong garrison (103 militia) so it doesn't get wiped early.
-            int startingMilitia = IMFModels.NumMilitiaFirstTime(this.OwnerClan);
-            base.Settlement.Militia = startingMilitia;
+            // full garrison on a new camp, the smaller post raid one when it reopens
+            base.Settlement.Militia = firstTime
+                ? IMFModels.NumMilitiaFirstTime(this.OwnerClan)
+                : IMFModels.NumMilitiaPostRaid(this.OwnerClan);
 
             int numLvl3 = IMFModels.NumLvl3Militia(this.OwnerClan);
             int numLvl2 = IMFModels.NumLvl2Militia(this.OwnerClan);
@@ -270,6 +274,10 @@ namespace ImprovedMinorFactions
         internal void RespawnAfterRaid()
         {
             List<Hero> notables = this.Settlement.Notables.ToList();
+            // Notables.Clear() only empties the cache and they still count as staying here,
+            // so setting StayingInSettlement back to this camp later would do nothing
+            foreach (Hero notable in notables)
+                notable.StayingInSettlement = null;
             this.DeactivateHideout(true);
             ActivateHideout(notables, DeactivationReason.Raid);
         }

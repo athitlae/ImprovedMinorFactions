@@ -34,16 +34,19 @@ namespace ImprovedMinorFactions.Patches
     [HarmonyPatch(typeof(PlayerEncounter), "StartBattleInternal")]
     public class StartBattleInternalPatch
     {
-        static bool Prefix(ref MapEvent? __result, PlayerEncounter __instance,
-            ref PartyBase ____defenderParty, ref PartyBase ____attackerParty, ref MapEvent? ____mapEvent)
+        static bool Prefix(ref MapEvent? __result, ref PartyBase ____defenderParty, ref PartyBase ____attackerParty,
+            ref MapEvent? ____mapEvent, ref CampaignBattleResult? ____campaignBattleResult)
         {
-            if (____mapEvent == null 
-                && ____defenderParty != null 
-                && ____defenderParty.IsSettlement 
+            if (____mapEvent == null
+                && ____defenderParty != null
+                && ____defenderParty.IsSettlement
                 && Helpers.IsMFHideout(____defenderParty.Settlement))
             {
-                Helpers.setPrivateField(__instance, "_mapEvent", HideoutEventComponent.CreateHideoutEvent(____attackerParty, ____defenderParty, false).MapEvent);
-                Helpers.CallPrivateMethod(__instance, "CheckNearbyPartiesToJoinPlayerMapEvent", new object[] { });
+                // same as the game's StartBattleInternal in 1.5.7
+                ____campaignBattleResult = null;
+                ____mapEvent = HideoutEventComponent.CreateHideoutEvent(____attackerParty, ____defenderParty, false).MapEvent;
+                if (!____mapEvent.IsFinalized)
+                    ____mapEvent.Component.AddNearbyPartiesToPlayerMapEvent();
                 __result = ____mapEvent;
                 return false;
             }
@@ -91,7 +94,7 @@ namespace ImprovedMinorFactions.Patches
             }
             else
             {
-                Helpers.CallPrivateMethod(mapEvent, "ResetBattleResults", new object[] { }); // PlayerEncounter.Battle.ResetBattleResults();
+                mapEvent.ResetBattleState(); // ResetBattleResults is gone in 1.5.7
             }
 
             // Only wipe the camp if the player actually won, not when they got captured.

@@ -285,14 +285,17 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         }
 
         /// <summary>
-        /// Checks that an equipment set has a body or leg piece.
+        /// Checks that an equipment set has any armour piece.
         /// </summary>
         internal static bool IsDressed(Equipment? equipment)
         {
             if (equipment == null)
                 return false;
-            // A troop with broken gear loads in underwear, any body or leg piece is enough.
-            return !equipment[EquipmentIndex.Body].IsEmpty || !equipment[EquipmentIndex.Leg].IsEmpty;
+            // A troop with broken gear loads in underwear. Bare chested troops still have something on,
+            // so any armour piece is enough.
+            return !equipment[EquipmentIndex.Body].IsEmpty || !equipment[EquipmentIndex.Leg].IsEmpty
+                || !equipment[EquipmentIndex.Head].IsEmpty || !equipment[EquipmentIndex.Gloves].IsEmpty
+                || !equipment[EquipmentIndex.Cape].IsEmpty;
         }
 
         private static bool IsPerson(Agent agent)
@@ -309,8 +312,8 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
             {
                 if (!IsPerson(agent) || _handled.Contains(agent.Index))
                     continue;
-                if (agent.Character is CharacterObject character && character.IsHero)
-                    continue;
+                if (agent.Character is CharacterObject character && (character.IsHero || character.Race != 0))
+                    continue; // other races (orcs and such in overhauls) can look like that on purpose
                 if (IsDressed(agent.SpawnEquipment))
                     continue;
                 _handled.Add(agent.Index);

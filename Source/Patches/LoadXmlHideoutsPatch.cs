@@ -7,6 +7,7 @@ using TaleWorlds.CampaignSystem;
 using TaleWorlds.CampaignSystem.Settlements;
 using TaleWorlds.Core;
 using TaleWorlds.Library;
+using TaleWorlds.ModuleManager;
 using TaleWorlds.ObjectSystem;
 
 namespace ImprovedMinorFactions.Patches
@@ -207,9 +208,9 @@ namespace ImprovedMinorFactions.Patches
             try
             {
                 string module = ConfigLoader.ModuleDir();
-                string modules = Path.GetDirectoryName(module)!;
                 string shippedPath = Path.Combine(module, "ModuleData", "settlements.xml");
-                string basePath = Path.Combine(modules, "SandBox", "ModuleData", "settlements.xml");
+                // not next to us when IMF comes from the workshop folder
+                string basePath = Path.Combine(ModuleHelper.GetModuleFullPath("SandBox"), "ModuleData", "settlements.xml");
                 if (!File.Exists(shippedPath) || !File.Exists(basePath))
                     return null;
 

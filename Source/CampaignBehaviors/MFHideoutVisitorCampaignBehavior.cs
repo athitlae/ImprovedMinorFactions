@@ -26,6 +26,8 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
 
         internal static MFHideoutVisitorCampaignBehavior? Current { get; private set; }
 
+        internal static void ClearCurrent() => Current = null;
+
         private Dictionary<MobileParty, VisitInfo> _visitors = new Dictionary<MobileParty, VisitInfo>();
         private Dictionary<Clan, CampaignTime> _nextVisitTimes = new Dictionary<Clan, CampaignTime>();
 
@@ -192,8 +194,13 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         /// </summary>
         private static void Release(MobileParty visitor, bool leave)
         {
+            if (!visitor.IsActive)
+                return;
             visitor.Ai.SetDoNotMakeNewDecisions(false);
             visitor.Ai.RethinkAtNextHourlyTick = true;
+            // in a battle the map event owns it, it rethinks once that's over
+            if (visitor.MapEvent != null)
+                return;
             if (leave && visitor.CurrentSettlement != null && visitor.MapEvent == null)
                 LeaveSettlementAction.ApplyForParty(visitor);
             visitor.RecalculateShortTermBehavior();
@@ -395,7 +402,8 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
 
             int requested = MBRandom.RandomInt(1, 4);
             int available = militiaRoster.GetTroopCount(troop);
-            int toTransfer = Math.Min(Math.Min(requested, available), militiaRoster.TotalManCount / 2);
+            int room = visitor.Party.PartySizeLimit - visitor.MemberRoster.TotalManCount;
+            int toTransfer = Math.Min(Math.Min(requested, available), Math.Min(militiaRoster.TotalManCount / 2, room));
             if (toTransfer <= 0)
                 return 0;
 

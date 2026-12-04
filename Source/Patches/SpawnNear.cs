@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
@@ -78,9 +79,16 @@ namespace ImprovedMinorFactions.Patches
     /// <summary>
     /// Spawns minor faction lord parties next to their clan's camp instead of anywhere near their home. Not for nomads.
     /// </summary>
-    [HarmonyPatch(typeof(MobilePartyHelper), nameof(MobilePartyHelper.SpawnLordParty), new Type[] { typeof(Hero), typeof(CampaignVec2), typeof(float) })]
+    [HarmonyPatch]
     internal static class SpawnLordPartyAtCampPatch
     {
+        // the Settlement overload goes straight to SpawnLordPartyAux, so patch both
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(MobilePartyHelper), nameof(MobilePartyHelper.SpawnLordParty), new Type[] { typeof(Hero), typeof(CampaignVec2), typeof(float) });
+            yield return AccessTools.Method(typeof(MobilePartyHelper), nameof(MobilePartyHelper.SpawnLordParty), new Type[] { typeof(Hero), typeof(Settlement) });
+        }
+
         private static void Postfix(MobileParty __result, Hero hero)
         {
             Clan? clan = hero?.Clan;

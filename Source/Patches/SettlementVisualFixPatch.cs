@@ -210,6 +210,9 @@ namespace ImprovedMinorFactions.Patches
                         string label = (e.GetPrefabName() ?? "") + " " + (e.Name ?? "");
                         if (label.IndexOf("hideout", StringComparison.OrdinalIgnoreCase) < 0 && label.IndexOf("bandit", StringComparison.OrdinalIgnoreCase) < 0)
                             continue;
+                        // named after some other settlement, that one isn't ours
+                        if (!string.IsNullOrEmpty(e.Name) && e.Name != settlement.StringId && Settlement.Find(e.Name) != null)
+                            continue;
                         float d = (e.GetGlobalFrame().origin.AsVec2 - oldPosition.Value.ToVec2()).Length;
                         if (d < best) { best = d; entity = e; }
                     }
@@ -220,6 +223,7 @@ namespace ImprovedMinorFactions.Patches
                 else
                 {
                     PositionHideoutEntity(scene, entity, position);
+                    PartyOverHideoutPatch.ForgetCamp(settlement.StringId);
                     IMFDiagnostics.Verbose("[Camp] " + settlement.StringId + ": map model moved with the camp (" + how + ")");
                 }
             }

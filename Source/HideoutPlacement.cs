@@ -4,6 +4,8 @@ using System.Reflection;
 using System;
 using HarmonyLib;
 using ImprovedMinorFactions.Patches;
+using SandBox;
+using TaleWorlds.CampaignSystem.Map;
 using TaleWorlds.CampaignSystem.Party;
 using TaleWorlds.CampaignSystem.Settlements;
 using TaleWorlds.CampaignSystem;
@@ -157,7 +159,9 @@ namespace ImprovedMinorFactions
                 foreach (Vec2 probe in LandProbes)
                 {
                     CampaignVec2 p = new CampaignVec2(position.ToVec2() + probe, position.IsOnLand);
-                    if (!NotLandTerrains.Contains(Campaign.Current.MapSceneWrapper.GetTerrainTypeAtPosition(p)))
+                    // off the navmesh the game asserts and says Plain, so check the face first
+                    if (Campaign.Current.MapSceneWrapper.GetFaceIndex(p).IsValid()
+                        && !NotLandTerrains.Contains(Campaign.Current.MapSceneWrapper.GetTerrainTypeAtPosition(p)))
                         landProbes++;
                 }
                 return landProbes >= 4;
@@ -267,7 +271,7 @@ namespace ImprovedMinorFactions
                     PathFaceRecord land = wrapper.GetFaceIndex(new CampaignVec2(point, true));
                     bool landValid = land.IsValid();
                     TerrainType landTerrain = landValid ? wrapper.GetFaceTerrainType(land) : TerrainType.Plain;
-                    bool seaValid = !landValid && seaLayer && wrapper.GetFaceIndex(new CampaignVec2(point, false)).IsValid();
+                    bool seaValid = !landValid && SeaAt(wrapper, point, seaLayer);
                     return ClassifyWater(landValid, landTerrain, seaValid);
                 });
             }
@@ -864,6 +868,54 @@ namespace ImprovedMinorFactions
                 }
             }
             return seaFaceValid ? WaterKind.Open : WaterKind.None;
+        }
+
+        /// <summary>
+        /// For a point with no land face: is it sea? The War Sails sea layer answers that when it's there.
+        /// Without it (or on a map that has no sea navmesh) the ground is compared with the water surface,
+        /// so holes in the navmesh over dry ground (cliffs, map edges, decoration) don't count as sea.
+        /// If the scene can't tell, off the land navmesh counts as sea, which is right on most maps.
+        /// </summary>
+        internal static bool SeaAt(IMapScene wrapper, Vec2 point, bool seaLayer)
+        {
+            if (seaLayer && wrapper.GetFaceIndex(new CampaignVec2(point, false)).IsValid())
+                return true;
+            return BelowWaterLevel(wrapper, point) ?? !seaLayer;
+        }
+
+        private static bool _waterLevelBroken;
+        private static bool _waterLevelLogged;
+
+        // null when the scene has no water level we can use
+        private static bool? BelowWaterLevel(IMapScene wrapper, Vec2 point)
+        {
+            if (_waterLevelBroken || !(wrapper is MapScene map) || map.Scene == null)
+                return null;
+            try
+            {
+                float water = map.Scene.GetWaterLevel();
+                if (float.IsNaN(water) || float.IsInfinity(water))
+                    return null;
+                wrapper.GetTerrainHeightAndNormal(point, out float ground, out _);
+                if (!_waterLevelLogged)
+                {
+                    _waterLevelLogged = true;
+                    IMFDiagnostics.Info($"[Water] telling sea from navmesh holes by height, water level {water:F2}, first point ground {ground:F2}");
+                }
+                return ground < water - 0.05f;
+            }
+            catch (Exception e)
+            {
+                _waterLevelBroken = true;
+                IMFDiagnostics.Log("[Water] water level lookup failed, off the navmesh counts as sea from now on:", e);
+                return null;
+            }
+        }
+
+        internal static void ResetWaterCheck()
+        {
+            _waterLevelBroken = false;
+            _waterLevelLogged = false;
         }
 
         /// <summary>

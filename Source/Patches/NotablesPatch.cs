@@ -178,8 +178,7 @@ namespace ImprovedMinorFactions.Source.Patches
             else
                 hero.SupporterOf = HeroHelper.GetRandomClanForNotable(hero);
 
-            if (occupation != Occupation.Wanderer)
-                Helpers.CallPrivateMethod(null, "AddRandomVarianceToTraits", new object[] { hero }, typeof(HeroCreator));
+            // trait variance is done by HeroCreationModel inside CreateSpecialHero since 1.5.7
 
             __result = hero;
             return false;

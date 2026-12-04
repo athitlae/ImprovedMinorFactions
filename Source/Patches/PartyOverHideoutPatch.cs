@@ -50,6 +50,29 @@ namespace ImprovedMinorFactions.Patches
         private static List<Settlement>? _camps;
         private static Campaign? _campsFor;
 
+        // a nomad camp that moved has its old model and footprint cached
+        internal static void ForgetCamp(string campId)
+        {
+            Hittable.Remove(campId);
+            ModelRoot.Remove(campId);
+            CentreLift.Remove(campId);
+            VisibleTop.Remove(campId);
+            Footprint.Remove(campId);
+        }
+
+        internal static void ForgetAll()
+        {
+            _camps = null;
+            _campsFor = null;
+            _rayBroken = false;
+            Parties.Clear();
+            Hittable.Clear();
+            ModelRoot.Clear();
+            CentreLift.Clear();
+            VisibleTop.Clear();
+            Footprint.Clear();
+        }
+
         private static void Postfix(MobilePartyVisual __instance, ref Vec3 __result)
         {
             try

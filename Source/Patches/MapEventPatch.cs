@@ -24,8 +24,10 @@ namespace ImprovedMinorFactions.Source.Patches
                 Settlement mapEventSettlement = __instance.MapEventSettlement;
                 if (mapEventSettlement != null && Helpers.IsMFHideout(mapEventSettlement))
                 {
+                    // visitors sit in the camp too, only the owner's parties and the militia defend it
                     bool isDefenderOfHideout = party == mapEventSettlement.Party
                         || (party.MobileParty != null
+                            && (party.MobileParty.IsMilitia || party.MapFaction == mapEventSettlement.MapFaction)
                             && (party.MobileParty.HomeSettlement == mapEventSettlement
                                 || party.MobileParty.CurrentSettlement == mapEventSettlement));
                     if (isDefenderOfHideout)

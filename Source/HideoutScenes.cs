@@ -46,7 +46,7 @@ namespace ImprovedMinorFactions
                     PathFaceRecord land = wrapper.GetFaceIndex(new CampaignVec2(point, true));
                     bool landValid = land.IsValid();
                     TerrainType terrain = landValid ? wrapper.GetFaceTerrainType(land) : TerrainType.Plain;
-                    bool seaValid = !landValid && seaLayer && wrapper.GetFaceIndex(new CampaignVec2(point, false)).IsValid();
+                    bool seaValid = !landValid && HideoutPlacement.SeaAt(wrapper, point, seaLayer);
                     WaterKind water = HideoutPlacement.ClassifyWater(landValid, terrain, seaValid);
                     if (water == WaterKind.Open || (landValid && terrain == TerrainType.Beach))
                         coastal = true;
@@ -555,11 +555,10 @@ namespace ImprovedMinorFactions
         internal static bool HasAllTags(IEnumerable<string> lines, IReadOnlyCollection<string> tags)
         {
             var missing = new HashSet<string>(tags, StringComparer.Ordinal);
+            // scene files run to hundreds of thousands of lines, don't copy the set for each one
             foreach (string line in lines)
             {
-                foreach (string tag in missing.ToArray())
-                    if (line.IndexOf(tag, StringComparison.Ordinal) >= 0)
-                        missing.Remove(tag);
+                missing.RemoveWhere(tag => line.IndexOf(tag, StringComparison.Ordinal) >= 0);
                 if (missing.Count == 0)
                     return true;
             }

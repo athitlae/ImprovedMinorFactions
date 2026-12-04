@@ -63,7 +63,7 @@ namespace ImprovedMinorFactions.Source.CampaignBehaviors
         /// <param name="horde">the clan runs very big parties, so its heroes get extra leadership and steward</param>
         private static void ProvisionHero(Hero hero, Clan clan, bool horde)
         {
-            if (hero == null || hero.IsTemplate || !hero.IsAlive)
+            if (hero == null || hero.IsTemplate || !hero.IsAlive || hero.IsChild)
                 return;
             CharacterObject? template = hero.Template;
             if (template == null)

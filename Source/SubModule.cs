@@ -109,7 +109,10 @@ namespace ImprovedMinorFactions
             ImprovedMinorFactions.ConfigLoader.Reset();
             IMFDiagnostics.ResetLogOnce();
             HideoutPlacement.ForgetAnchors();
+            HideoutPlacement.ResetWaterCheck();
             ImprovedMinorFactions.Patches.SettlementVisualMFHideoutMapEntityPatch.ForgetModels();
+            ImprovedMinorFactions.Patches.PartyOverHideoutPatch.ForgetAll();
+            ImprovedMinorFactions.Source.CampaignBehaviors.MFHideoutVisitorCampaignBehavior.ClearCurrent();
         }
 
         /// <summary>

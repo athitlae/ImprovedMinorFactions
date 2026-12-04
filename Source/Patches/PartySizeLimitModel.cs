@@ -90,6 +90,9 @@ namespace ImprovedMinorFactions.Source.Patches
         {
             if (party == null || !party.IsMobile)
                 return false;
+            // AI hordes only, a player running a minor faction keeps the normal limit
+            if (party.MobileParty.IsMainParty || party.MobileParty.ActualClan == Clan.PlayerClan)
+                return false;
             return HordeHelper.IsHordeParty(party.MobileParty);
         }
     }

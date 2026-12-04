@@ -72,7 +72,8 @@ namespace ImprovedMinorFactions.Patches
     {
         static void Postfix(Settlement __instance, MBObjectManager objectManager, XmlNode node)
         {
-            if (node?.Attributes?["imf_generated"] != null)
+            bool generated = node?.Attributes?["imf_generated"] != null;
+            if (generated)
                 GeneratedHideouts.Add(__instance.StringId);
 
             MinorFactionHideout? mfHideout = Helpers.GetMFHideout(__instance);
@@ -93,7 +94,11 @@ namespace ImprovedMinorFactions.Patches
                     settlementMfh.Deserialize(MBObjectManager.Instance, mfhNode);
                     settlementMfh.AfterInitialized();
                 }
+                mfHideout = settlementMfh;
             }
+            // unassigned rows get an owner later
+            if (mfClanId == "none")
+                return;
             // if "Faction.factionID" doesn't get us the clan we want we must manually find it
             if (__instance.OwnerClan == null || !Clan.All.Contains(__instance.OwnerClan))
             {
@@ -111,7 +116,9 @@ namespace ImprovedMinorFactions.Patches
                 mfHideout.OwnerClan = mfClan;
             }
 
-            if (__instance.OwnerClan != null && __instance.Party != null && __instance != __instance.OwnerClan.InitialHomeSettlement)
+            // keep the name from the xml (and its translations) unless the camp changed hands
+            // or it's a bandit hideout we took over, those are just called "Hideout"
+            if (__instance.OwnerClan != null && __instance.Party != null && (generated || mfClanId != __instance.OwnerClan.StringId))
             {
                 if (__instance.OwnerClan.IsNomad)
                     __instance.Party.SetCustomName(new TextObject("{=dt9395yju}{MINOR_FACTION} Camp")

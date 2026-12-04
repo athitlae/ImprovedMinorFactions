@@ -20,7 +20,8 @@ namespace ImprovedMinorFactions.Patches
                 if (!(Settlement.CurrentSettlement?.SettlementComponent is MinorFactionHideout))
                     return;
                 var args = new MenuCallbackArgs(menuContext, __instance.Text);
-                if (!__instance.OnCondition(args) || args.optionLeaveType != GameMenuOption.LeaveType.Conversation)
+                // the condition itself said disabled, that's not ours to undo
+                if (!__instance.OnCondition(args) || !args.IsEnabled || args.optionLeaveType != GameMenuOption.LeaveType.Conversation)
                     return;
                 __instance.SetEnable(true);
                 __result = true;
