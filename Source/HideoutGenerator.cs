@@ -616,6 +616,8 @@ namespace ImprovedMinorFactions
                 if (TryReadPosition(row, out Vec2 position))
                     coords[row.GetAttribute("id")] = position;
 
+            bool saveHasCamps = rows.Any(row => savedHideout(row.GetAttribute("id")) != null);
+
             var toRemove = new List<XmlElement>();
             foreach (XmlElement row in rows)
             {
@@ -636,6 +638,14 @@ namespace ImprovedMinorFactions
                             toRemove.Add(row);
                             report.ForeignDropped++;
                             IMFDiagnostics.Verbose($"[Hideouts] foreign {id} dropped");
+                            continue;
+                        }
+                        // a War Sails save from before our War Sails rows has converted hideouts, it keeps those
+                        if (saveHasCamps && context != null && context.LoadedMap == CampaignMap.WarSails && context.IsShipped(id))
+                        {
+                            toRemove.Add(row);
+                            report.ForeignDropped++;
+                            IMFDiagnostics.Verbose($"[Hideouts] {id} is not in this save, the save keeps its own camps");
                             continue;
                         }
                         string owner = ClanRegistry.StripPrefix(row.GetAttribute("owner"), "Faction.");
@@ -685,39 +695,91 @@ namespace ImprovedMinorFactions
     }
 
     /// <summary>
-    /// Tells which of the camp rows we ship belong to the base map. They're only trusted when that map is actually loaded.
+    /// The campaign maps our shipped camp rows are placed for.
+    /// </summary>
+    public enum CampaignMap
+    {
+        Unknown,    // the base game's settlements.xml couldn't be read, our rows are kept as they are
+        Native,     // the base Calradia map
+        WarSails,   // the War Sails (NavalDLC) map, which moves every settlement
+        Other       // a total conversion or another mod's map, our rows don't fit it
+    }
+
+    /// <summary>
+    /// Tells which map is loaded and which of the camp rows we ship fit it. Our settlements.xml is placed for the native map,
+    /// settlements_war_sails.xml gives the same rows their spots on the War Sails map.
     /// </summary>
     public sealed class GeneratorContext
     {
         // ids of the camp rows our settlements.xml ships
         public ISet<string> ShippedRowIds { get; set; } = new HashSet<string>(StringComparer.Ordinal);
 
-        public bool? BaseMapPresent { get; set; }
+        // shipped row id -> its position on the War Sails map
+        public Dictionary<string, Vec2> WarSailsPositions { get; set; } = new Dictionary<string, Vec2>(StringComparer.Ordinal);
 
-        public bool IsForeign(string rowId) =>
-            BaseMapPresent == false && ShippedRowIds.Contains(rowId);
+        public CampaignMap LoadedMap { get; set; } = CampaignMap.Unknown;
+
+        public bool IsShipped(string rowId) => ShippedRowIds.Contains(rowId);
 
         /// <summary>
-        /// Checks if the loaded map is the base map. Matching ids isn't enough, the towns also have to be where the base map has them.
+        /// Checks if a row is one of ours that doesn't fit the loaded map: any of them on another mod's map,
+        /// and on the War Sails map the ones that have no War Sails position yet.
         /// </summary>
-        /// <param name="baseRegular">town, castle and village positions of the base map</param>
+        public bool IsForeign(string rowId)
+        {
+            if (!IsShipped(rowId))
+                return false;
+            switch (LoadedMap)
+            {
+                case CampaignMap.WarSails:
+                    return !WarSailsPositions.ContainsKey(rowId);
+                case CampaignMap.Other:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// On the War Sails map, writes each shipped row's War Sails position into the document.
+        /// The gate position is cleared too, so the game puts the gate on the camp.
+        /// </summary>
+        /// <returns>how many rows got a War Sails position</returns>
+        public int SetWarSailsPositions(XmlDocument doc)
+        {
+            if (LoadedMap != CampaignMap.WarSails)
+                return 0;
+            int placed = 0;
+            foreach (XmlElement row in Rows(doc, regularOnly: false))
+            {
+                if (!WarSailsPositions.TryGetValue(row.GetAttribute("id"), out Vec2 position))
+                    continue;
+                row.SetAttribute("posX", position.X.ToString("R", CultureInfo.InvariantCulture));
+                row.SetAttribute("posY", position.Y.ToString("R", CultureInfo.InvariantCulture));
+                row.RemoveAttribute("gate_posX");
+                row.RemoveAttribute("gate_posY");
+                placed++;
+            }
+            return placed;
+        }
+
+        /// <summary>
+        /// Checks if the loaded map is a given map. Matching ids isn't enough, the towns also have to be where that map has them.
+        /// </summary>
+        /// <param name="mapRegular">town, castle and village positions of the map</param>
         /// <param name="loaded">the same for the loaded map</param>
-        /// <param name="minFraction">share of base settlements that must be found</param>
-        /// <param name="tolerance">how far a settlement may be from its base map position</param>
+        /// <param name="minFraction">share of the map's settlements that must be found</param>
+        /// <param name="tolerance">how far a settlement may be from its position on the map</param>
         /// <returns>true or false, or null if there's nothing to compare</returns>
-        public static bool? DetectBaseMap(IReadOnlyDictionary<string, Vec2> baseRegular,
+        public static bool? IsSameMap(IReadOnlyDictionary<string, Vec2> mapRegular,
             IReadOnlyDictionary<string, Vec2> loaded, double minFraction = 0.5, double tolerance = 1.0)
         {
-            if (baseRegular.Count == 0)
+            if (mapRegular.Count == 0)
                 return null;
-            int found = 0;
-            foreach (KeyValuePair<string, Vec2> baseSettlement in baseRegular)
-            {
-                if (loaded.TryGetValue(baseSettlement.Key, out Vec2 loadedPosition)
-                    && Math.Abs(loadedPosition.X - baseSettlement.Value.X) <= tolerance && Math.Abs(loadedPosition.Y - baseSettlement.Value.Y) <= tolerance)
-                    found++;
-            }
-            return found >= minFraction * baseRegular.Count;
+            int found = mapRegular.Count(mapSettlement =>
+                loaded.TryGetValue(mapSettlement.Key, out Vec2 loadedPosition)
+                && Math.Abs(loadedPosition.X - mapSettlement.Value.X) <= tolerance && Math.Abs(loadedPosition.Y - mapSettlement.Value.Y) <= tolerance);
+            return found >= minFraction * mapRegular.Count;
         }
 
         public static HashSet<string> SettlementIds(XmlDocument doc, bool regularOnly) =>

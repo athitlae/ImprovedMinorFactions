@@ -42,9 +42,8 @@ namespace ImprovedMinorFactions.Patches
                 if (party == null || !party.IsSettlement)
                     return;
                 Settlement settlement = party.Settlement;
-                if (!(settlement.SettlementComponent is MinorFactionHideout mfh))
-                    return;
-                if (mfh.OwnerClan == null)
+                // spare camps without an owner need a model too, vanilla finds none by their id and crashes
+                if (!(settlement.SettlementComponent is MinorFactionHideout))
                     return;
 
                 Scene scene = ((MapScene)Campaign.Current.MapSceneWrapper).Scene;

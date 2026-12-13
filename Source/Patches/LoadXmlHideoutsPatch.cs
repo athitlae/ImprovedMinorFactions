@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Xml;
 using HarmonyLib;
 using TaleWorlds.CampaignSystem;
@@ -72,16 +73,20 @@ namespace ImprovedMinorFactions.Patches
                 // the generator works on whatever settlements other mods ship and reads our option files, a broken row or file must not stop the load
                 try
                 {
+                    GeneratorContext? context = BuildContext(doc!);
+                    int placed = context?.SetWarSailsPositions(doc!) ?? 0;
+                    if (placed > 0)
+                        IMFDiagnostics.Info($"[Hideouts] {placed} camps placed at their War Sails positions");
                     if (Helpers.IsLoadingSavedCampaign())
                     {
                         // a load skips Factions, so read the spawn-gated clans from the module files
                         FindSpawnGatedClans();
-                        ApplyFromSave(doc!);
+                        ApplyFromSave(doc!, context);
                     }
                     else
                     {
                         GeneratorOptions options = GeneratorOptions.Load(OptionsPath());
-                        GeneratorReport report = HideoutGenerator.Apply(doc!, Registry, options, ClanExists, BuildContext(doc!), ConfigLoader.Config);
+                        GeneratorReport report = HideoutGenerator.Apply(doc!, Registry, options, ClanExists, context, ConfigLoader.Config);
                         IMFDiagnostics.Info(report.Summary());
                     }
                 }
@@ -95,7 +100,7 @@ namespace ImprovedMinorFactions.Patches
         /// <summary>
         /// Rebuilds the camps from the save's own settlements, since Settlements is read again on load but Factions isn't.
         /// </summary>
-        private static void ApplyFromSave(XmlDocument doc)
+        private static void ApplyFromSave(XmlDocument doc, GeneratorContext? context)
         {
             int foundInSave = 0;
             GeneratorReport report = HideoutGenerator.ApplySaved(doc,
@@ -109,7 +114,7 @@ namespace ImprovedMinorFactions.Patches
                 },
                 ClanExists,
                 IsBanditCulture,
-                BuildContext(doc),
+                context,
                 ConfigLoader.Config);
             IMFDiagnostics.Info(report.SavedSummary() + $" settlements_found_in_save={foundInSave}");
         }
@@ -144,42 +149,67 @@ namespace ImprovedMinorFactions.Patches
         private static string OptionsPath() => Path.Combine(Helpers.GetModuleFolder(), "ModuleData", "imf_hideouts.xml");
 
         /// <summary>
-        /// Gathers what the generator needs from the loaded settlements, our shipped settlements.xml and the base game's.
-        /// Our shipped rows are for the base map, so they're only used when the map in use is the base one.
+        /// Gathers what the generator needs: which map is loaded (compared with the base game's and War Sails' settlements.xml),
+        /// the ids of our shipped rows, and their War Sails positions.
         /// </summary>
-        /// <returns>the context, or null if a file is missing or reading failed</returns>
+        /// <returns>the context, or null if reading our own settlements.xml failed</returns>
         private static GeneratorContext? BuildContext(XmlDocument loaded)
         {
-            // reads two settlements.xml files from disk, either can be missing, locked or broken
+            // reads settlements.xml files from disk, any of them can be missing, locked or broken
             try
             {
-                string moduleFolder = Helpers.GetModuleFolder();
-                string shippedPath = Path.Combine(moduleFolder, "ModuleData", "settlements.xml");
-                // not next to us when IMF comes from the workshop folder
-                string basePath = Path.Combine(ModuleHelper.GetModuleFullPath("SandBox"), "ModuleData", "settlements.xml");
-                if (!File.Exists(shippedPath) || !File.Exists(basePath))
-                    return null;
+                string moduleData = Path.Combine(Helpers.GetModuleFolder(), "ModuleData");
+                var context = new GeneratorContext();
+                XmlDocument? shipped = LoadXmlFile(Path.Combine(moduleData, "settlements.xml"));
+                if (shipped != null)
+                    context.ShippedRowIds = GeneratorContext.SettlementIds(shipped, regularOnly: false);
+                XmlDocument? warSailsRows = LoadXmlFile(Path.Combine(moduleData, WarSailsRowsFile));
+                if (warSailsRows != null)
+                    context.WarSailsPositions = GeneratorContext.SettlementPositions(warSailsRows, regularOnly: false);
 
-                var shipped = new XmlDocument();
-                shipped.Load(shippedPath);
-                var baseMap = new XmlDocument();
-                baseMap.Load(basePath);
-
-                var context = new GeneratorContext
-                {
-                    ShippedRowIds = GeneratorContext.SettlementIds(shipped, regularOnly: false),
-                    BaseMapPresent = GeneratorContext.DetectBaseMap(
-                        GeneratorContext.SettlementPositions(baseMap, regularOnly: true),
-                        GeneratorContext.SettlementPositions(loaded, regularOnly: true))
-                };
-                IMFDiagnostics.Info($"[Hideouts] base map present={(context.BaseMapPresent.HasValue ? context.BaseMapPresent.Value.ToString() : "unknown")}, IMF ships {context.ShippedRowIds.Count} rows");
+                Dictionary<string, Vec2> loadedPositions = GeneratorContext.SettlementPositions(loaded, regularOnly: true);
+                bool? isNative = IsModuleMap("SandBox", loadedPositions);
+                if (isNative == true)
+                    context.LoadedMap = CampaignMap.Native;
+                else if (IsModuleMap("NavalDLC", loadedPositions) == true)
+                    context.LoadedMap = CampaignMap.WarSails;
+                else if (isNative == false)
+                    context.LoadedMap = CampaignMap.Other;
+                IMFDiagnostics.Info($"[Hideouts] map={context.LoadedMap}, IMF ships {context.ShippedRowIds.Count} rows, {context.WarSailsPositions.Count} with War Sails positions");
                 return context;
             }
             catch (Exception ex)
             {
-                IMFDiagnostics.Log("[Hideouts] base map check failed, keeping shipped rows:", ex);
+                IMFDiagnostics.Log("[Hideouts] map check failed, keeping shipped rows:", ex);
                 return null;
             }
+        }
+
+        // our rows' positions on the War Sails map, in ModuleData
+        internal const string WarSailsRowsFile = "settlements_war_sails.xml";
+
+        /// <summary>
+        /// Checks if the loaded map is the one a module's settlements.xml describes.
+        /// </summary>
+        /// <returns>null if the module isn't loaded or has no readable settlements.xml</returns>
+        private static bool? IsModuleMap(string moduleId, IReadOnlyDictionary<string, Vec2> loadedPositions)
+        {
+            // the base game's module id is "Sandbox", so compare ids without case
+            string? loadedId = Utilities.GetModulesNames().FirstOrDefault(name => string.Equals(name, moduleId, StringComparison.OrdinalIgnoreCase));
+            if (loadedId == null)
+                return null;
+            // not next to us when IMF comes from the workshop folder
+            XmlDocument? mapDoc = LoadXmlFile(Path.Combine(ModuleHelper.GetModuleFullPath(loadedId), "ModuleData", "settlements.xml"));
+            return mapDoc == null ? null : GeneratorContext.IsSameMap(GeneratorContext.SettlementPositions(mapDoc, regularOnly: true), loadedPositions);
+        }
+
+        private static XmlDocument? LoadXmlFile(string path)
+        {
+            if (!File.Exists(path))
+                return null;
+            var xmlDoc = new XmlDocument();
+            xmlDoc.Load(path);
+            return xmlDoc;
         }
     }
 }
