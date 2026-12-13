@@ -6,7 +6,8 @@ using System.Text;
 namespace ImprovedMinorFactions.Patches
 {
     /// <summary>
-    /// Writes IMF.log next to the mod's dll, for bug reports. Errors and info lines are always written, Verbose only in debug builds.
+    /// Writes IMF.log to Documents\Mount and Blade II Bannerlord\Configs\ImprovedMinorFactions, for bug reports.
+    /// Not next to the dll: a Workshop update replaces the mod's folder, and a Program Files install can't be written to. Errors and info lines are always written, Verbose only in debug builds.
     /// The file is rotated to IMF.log.old past 5 MB. Writing never throws, a log problem shouldn't break the game.
     /// </summary>
     internal static class IMFDiagnostics
@@ -16,8 +17,9 @@ namespace ImprovedMinorFactions.Patches
         private static readonly object Gate = new object();
         private static StreamWriter? _writer;
 
-        private static readonly string LogPath =
-            Path.Combine(Path.GetDirectoryName(typeof(IMFDiagnostics).Assembly.Location) ?? ".", "IMF.log");
+        private static readonly string LogPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            "Mount and Blade II Bannerlord", "Configs", "ImprovedMinorFactions", "IMF.log");
 
         private static void Write(string text)
         {
@@ -28,6 +30,7 @@ namespace ImprovedMinorFactions.Patches
                 {
                     if (_writer == null)
                     {
+                        Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
                         RotateIfTooBig();
                         var stream = new FileStream(LogPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
                         _writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
