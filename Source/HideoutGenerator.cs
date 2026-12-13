@@ -62,7 +62,7 @@ namespace ImprovedMinorFactions
         /// <param name="registry">clans and cultures read earlier in the load</param>
         /// <param name="options">settings from imf_hideouts.xml</param>
         /// <param name="resolveClan">extra lookup for clans the registry doesn't have, e.g. ones another mod adds later</param>
-        /// <param name="context">tells which of our shipped rows belong to a base map that isn't loaded</param>
+        /// <param name="context">tells which map is loaded and which of our shipped rows don't fit it</param>
         /// <param name="config">per-faction settings from mf_data.xml</param>
         /// <returns>counts for the summary line in IMF.log</returns>
         public static GeneratorReport Apply(XmlDocument doc, ClanRegistry registry, GeneratorOptions options, Func<string, bool>? resolveClan = null,
@@ -112,7 +112,7 @@ namespace ImprovedMinorFactions
                 {
                     toRemove.Add(row);
                     report.ForeignDropped++;
-                    IMFDiagnostics.Verbose($"[Hideouts] foreign {row.GetAttribute("id")} (shipped for the base map, which is not loaded) dropped");
+                    IMFDiagnostics.Verbose($"[Hideouts] foreign {row.GetAttribute("id")} (no spot for it on this map) dropped");
                     continue;
                 }
                 if (config != null && owner.Length > 0 && owner != UnassignedOwner && !config.IsEnabled(owner))
@@ -586,7 +586,8 @@ namespace ImprovedMinorFactions
         /// <summary>
         /// Rebuilds camps on a saved game. settlements.xml is reread on every load but the conversions aren't in it,
         /// so rows the save remembers as camps are converted again and moved camps get their saved position back.
-        /// Camp rows the save doesn't know are dropped if they belong to another map, a disabled faction or a missing clan.
+        /// Camp rows the save doesn't know are dropped if they don't fit the loaded map, belong to a disabled faction or a missing clan,
+        /// or the save is a War Sails one from before our War Sails rows and already has its own camps.
         /// </summary>
         /// <param name="savedHideout">gets what the save stored for a row id, or null</param>
         /// <param name="settlementSaved">true if the save has a settlement with that id</param>
@@ -903,7 +904,7 @@ namespace ImprovedMinorFactions
         public int Converted { get; set; }
         public int OrphansDropped { get; set; }
         public int ForcedRemoved { get; set; }
-        public int ForeignDropped { get; set; }      // our own rows that got dropped because the base map isn't loaded
+        public int ForeignDropped { get; set; }      // our own rows dropped: no spot on the loaded map, or an old War Sails save that keeps its own camps
         public int DisabledDropped { get; set; }
         public int ScenesSet { get; set; }
 
