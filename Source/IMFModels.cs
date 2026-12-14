@@ -235,6 +235,22 @@ namespace ImprovedMinorFactions
             Any
         }
 
+        // how a camp's other models stand around its main model on the campaign map
+        public enum CampLayout
+        {
+            Single,   // the main model alone
+            Ring,     // tents in a loose ring, nomad and mercenary camps
+            Grid      // tents in straight rows, an army camp
+        }
+
+        // a fire burning at a camp on the campaign map
+        public enum CampFire
+        {
+            None,
+            Campfire,     // a small fire, a campfire or a beacon
+            SmokeColumn   // a big fire under a tall column of smoke, burning forest
+        }
+
         /// <summary>
         /// Turns a relation number into a relation tier.
         /// </summary>

@@ -103,6 +103,18 @@ namespace ImprovedMinorFactions
         public int? NumLvl3Militia { get; set; }
         public int? MaxMilitia { get; set; }
         internal IMFModels.Gender? ClanGender { get; set; }
+        // prefab drawn for the faction's camps on the campaign map
+        public string? MapIcon { get; set; }
+        // prefab for the tents around the main model, the main model's prefab if not set
+        public string? TentIcon { get; set; }
+        internal IMFModels.CampLayout? CampLayout { get; set; }
+        // whether a ring of siege walls stands around the camp
+        public bool? CampWalls { get; set; }
+        // prefab for the wall pieces of a walled camp, native's wooden siege walls if not set
+        public string? WallIcon { get; set; }
+        // colour the camp's tents are tinted with, 0xAARRGGBB
+        public uint? TentColor { get; set; }
+        internal IMFModels.CampFire? CampFire { get; set; }
     }
 
     /// <summary>
@@ -122,7 +134,8 @@ namespace ImprovedMinorFactions
         private static readonly HashSet<string> SupportedConfigOptions = new HashSet<string>(StringComparer.Ordinal)
         {
             "id", "minor_faction", "module", "enabled", "hideouts", "scenes", "num_active_hideouts", "num_militia_first_time",
-            "num_militia_post_raid", "num_lvl2_militia", "num_lvl3_militia", "max_militia", "clan_gender"
+            "num_militia_post_raid", "num_lvl2_militia", "num_lvl3_militia", "max_militia", "clan_gender", "map_icon",
+            "tent_icon", "camp_layout", "camp_walls", "wall_icon", "tent_color", "camp_fire"
         };
 
         // mf id -> every row in the file for that minor faction
@@ -237,6 +250,13 @@ namespace ImprovedMinorFactions
             if (overrides.NumLvl3Militia.HasValue) merged.NumLvl3Militia = overrides.NumLvl3Militia;
             if (overrides.MaxMilitia.HasValue) merged.MaxMilitia = overrides.MaxMilitia;
             if (overrides.ClanGender.HasValue) merged.ClanGender = overrides.ClanGender;
+            if (overrides.MapIcon != null) merged.MapIcon = overrides.MapIcon;
+            if (overrides.TentIcon != null) merged.TentIcon = overrides.TentIcon;
+            if (overrides.CampLayout.HasValue) merged.CampLayout = overrides.CampLayout;
+            if (overrides.CampWalls.HasValue) merged.CampWalls = overrides.CampWalls;
+            if (overrides.WallIcon != null) merged.WallIcon = overrides.WallIcon;
+            if (overrides.TentColor.HasValue) merged.TentColor = overrides.TentColor;
+            if (overrides.CampFire.HasValue) merged.CampFire = overrides.CampFire;
         }
 
         /// <summary>
@@ -278,7 +298,14 @@ namespace ImprovedMinorFactions
                 NumLvl2Militia = ReadNonNegativeInt(row, "num_lvl2_militia", mfId),
                 NumLvl3Militia = ReadNonNegativeInt(row, "num_lvl3_militia", mfId),
                 MaxMilitia = ReadNonNegativeInt(row, "max_militia", mfId),
-                ClanGender = ReadGender(row, mfId)
+                ClanGender = ReadGender(row, mfId),
+                MapIcon = ReadText(row, "map_icon"),
+                TentIcon = ReadText(row, "tent_icon"),
+                CampLayout = ReadCampLayout(row, mfId),
+                CampWalls = ReadBool(row, "camp_walls", mfId),
+                WallIcon = ReadText(row, "wall_icon"),
+                TentColor = ReadColor(row, "tent_color", mfId),
+                CampFire = ReadCampFire(row, mfId)
             };
 
             if (!_rowsByMfId.TryGetValue(mfId, out List<Row>? rows))
@@ -355,6 +382,74 @@ namespace ImprovedMinorFactions
                     IMFDiagnostics.Verbose($"[Config] faction {mfId}: clan_gender='{value}' must be Male, Female or Any, ignored");
                     return null;
             }
+        }
+
+        /// <summary>
+        /// Reads a text attribute, trimmed. An empty one counts as not set, so the default model is used.
+        /// </summary>
+        private static string? ReadText(XmlElement row, string attributeName)
+        {
+            string value = row.GetAttribute(attributeName).Trim();
+            return value.Length > 0 ? value : null;
+        }
+
+        /// <summary>
+        /// Reads camp_layout as Single, Ring or Grid, in any case.
+        /// </summary>
+        private static IMFModels.CampLayout? ReadCampLayout(XmlElement row, string mfId)
+        {
+            if (!row.HasAttribute("camp_layout"))
+                return null;
+            string value = row.GetAttribute("camp_layout").Trim().ToLowerInvariant();
+            switch (value)
+            {
+                case "single":
+                    return IMFModels.CampLayout.Single;
+                case "ring":
+                    return IMFModels.CampLayout.Ring;
+                case "grid":
+                    return IMFModels.CampLayout.Grid;
+                default:
+                    IMFDiagnostics.Verbose($"[Config] faction {mfId}: camp_layout='{value}' must be Single, Ring or Grid, ignored");
+                    return null;
+            }
+        }
+
+        /// <summary>
+        /// Reads camp_fire as None, Campfire or SmokeColumn, in any case.
+        /// </summary>
+        private static IMFModels.CampFire? ReadCampFire(XmlElement row, string mfId)
+        {
+            if (!row.HasAttribute("camp_fire"))
+                return null;
+            string value = row.GetAttribute("camp_fire").Trim().ToLowerInvariant();
+            switch (value)
+            {
+                case "none":
+                    return IMFModels.CampFire.None;
+                case "campfire":
+                    return IMFModels.CampFire.Campfire;
+                case "smokecolumn":
+                    return IMFModels.CampFire.SmokeColumn;
+                default:
+                    IMFDiagnostics.Verbose($"[Config] faction {mfId}: camp_fire='{value}' must be None, Campfire or SmokeColumn, ignored");
+                    return null;
+            }
+        }
+
+        /// <summary>
+        /// Reads a colour written #RRGGBB as an opaque 0xAARRGGBB.
+        /// </summary>
+        private static uint? ReadColor(XmlElement row, string attributeName, string mfId)
+        {
+            if (!row.HasAttribute(attributeName))
+                return null;
+            string value = row.GetAttribute(attributeName).Trim();
+            if (value.Length == 7 && value[0] == '#'
+                && uint.TryParse(value.Substring(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rgb))
+                return 0xFF000000u | rgb;
+            IMFDiagnostics.Verbose($"[Config] faction {mfId}: {attributeName}='{value}' is not a #RRGGBB colour, ignored");
+            return null;
         }
     }
 }

@@ -442,6 +442,21 @@ namespace ImprovedMinorFactions
         {
             return Campaign.Current?.CampaignGameLoadingType == Campaign.GameLoadingType.SavedCampaign;
         }
+
+        /// <summary>
+        /// Hashes a text the same way on every run (FNV-1a), for picks that must repeat: camp spots, tent layouts.
+        /// string.GetHashCode isn't the same between runs on every runtime.
+        /// </summary>
+        internal static ulong GetStableHash(string text)
+        {
+            ulong hash = 14695981039346656037UL;
+            foreach (char character in text)
+            {
+                hash ^= character;
+                hash *= 1099511628211UL;
+            }
+            return hash;
+        }
     }
 
     /// <summary>
